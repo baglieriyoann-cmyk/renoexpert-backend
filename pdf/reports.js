@@ -121,13 +121,13 @@ function generateReparationPDF(data, res) {
   };
 
   produce(() => ({
-    docTitle: 'Guide de travaux',
-    fileName: 'guide-reparation.pdf',
+    docTitle: 'Chiffrage travaux',
+    fileName: 'chiffrage-travaux.pdf',
     branding: makeBranding(null),
-    headerRight: 'Guide de travaux',
+    headerRight: 'Chiffrage travaux',
     cover: false,
-    eyebrow: 'Diagnostic  ·  Procédure  ·  Coûts',
-    title: 'Guide de travaux',
+    eyebrow: 'Diagnostic  ·  Coûts par poste  ·  Méthode',
+    title: 'Chiffrage travaux',
     meta: [],
     badgeInTitle: true,
     kpis,
