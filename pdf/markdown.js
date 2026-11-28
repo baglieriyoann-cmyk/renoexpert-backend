@@ -163,7 +163,7 @@ function parse(markdown) {
     if (h) {
       flushPara();
       const text = plainText(h[2]);
-      if (text) blocks.push({ type: 'heading', level: h[1].length, text, raw: h[2] });
+      if (text) blocks.push({ type: 'heading', level: h[1].length, text: text.replace(/\s*:\s*$/, ''), raw: h[2] });
       continue;
     }
 
@@ -171,7 +171,7 @@ function parse(markdown) {
     const bt = t.match(RE_BOLD_TITLE);
     if (bt && !/\d\s*(€|%)/.test(bt[1])) {
       flushPara();
-      blocks.push({ type: 'heading', level: 4, text: plainText(bt[1]), raw: bt[1] });
+      blocks.push({ type: 'heading', level: 4, text: plainText(bt[1]).replace(/\s*:\s*$/, ''), raw: bt[1] });
       continue;
     }
 
@@ -225,6 +225,8 @@ function parse(markdown) {
       continue;
     }
 
+    // Une ligne "**Libellé :** valeur" commence toujours un nouveau paragraphe
+    if (/^\*\*[^*]{1,60}\*\*/.test(t) && para.length) flushPara();
     para.push(t);
   }
   flushPara();

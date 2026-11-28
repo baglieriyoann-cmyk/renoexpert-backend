@@ -4272,11 +4272,24 @@ app.get('/api/admin/prospects', requireAuth, async (req, res) => {
 // PDF ROUTES (avec design pro v3.4)
 // ============================================================
 
+// Photo de couverture (data URL base64) → JPEG redimensionné, ou null si illisible
+async function decodeCoverPhoto(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string' || dataUrl.length > 12 * 1024 * 1024) return null;
+  try {
+    const buf = Buffer.from(dataUrl.replace(/^data:[^;]+;base64,/, ''), 'base64');
+    return await sharp(buf).rotate().resize({ width: 1600, height: 1000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
+  } catch (e) {
+    console.error('Photo de couverture PDF illisible:', e.message);
+    return null;
+  }
+}
+
 app.post('/api/pdf/visite', generalLimiter, requireAuth, async (req, res) => {
   try {
-    const { analysis, location, surface, visite_type, loyer_vise, prix_achat } = req.body;
+    const { analysis, location, surface, visite_type, loyer_vise, prix_achat, cover_photo } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
-    pdfGen.generateVisitePDF({ analysis, location, surface, visite_type, loyer_vise, prix_achat }, res);
+    const photo = await decodeCoverPhoto(cover_photo);
+    pdfGen.generateVisitePDF({ analysis, location, surface, visite_type, loyer_vise, prix_achat, cover_photo: photo }, res);
   } catch (error) {
     console.error('Erreur PDF visite:', error);
     res.status(500).json({ error: error.message });
@@ -4340,10 +4353,10 @@ async function fetchUserBranding(userId) {
 
 app.post('/api/pdf/agent', generalLimiter, requireAuth, async (req, res) => {
   try {
-    const { analysis, agence_nom, agent_nom, location, surface } = req.body;
+    const { analysis, agence_nom, agent_nom, location, surface, cover_photo } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
-    const branding = await fetchUserBranding(req.user.id);
-    pdfGen.generateAgentPDF({ analysis, agence_nom, agent_nom, location, surface, branding }, res);
+    const [branding, photo] = await Promise.all([fetchUserBranding(req.user.id), decodeCoverPhoto(cover_photo)]);
+    pdfGen.generateAgentPDF({ analysis, agence_nom, agent_nom, location, surface, branding, cover_photo: photo }, res);
   } catch (error) {
     console.error('Erreur PDF agent:', error);
     res.status(500).json({ error: error.message });
@@ -4352,11 +4365,11 @@ app.post('/api/pdf/agent', generalLimiter, requireAuth, async (req, res) => {
 
 app.post('/api/pdf/agent-acheteur', generalLimiter, requireAuth, checkCredits, async (req, res) => {
   try {
-    const { analysis, agence_nom, agent_nom, location, surface } = req.body;
+    const { analysis, agence_nom, agent_nom, location, surface, cover_photo } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
     await deductCredits(req.user.id, req.creditCost || 1);
-    const branding = await fetchUserBranding(req.user.id);
-    pdfGen.generateAgentAcheteurPDF({ analysis, agence_nom, agent_nom, location, surface, branding }, res);
+    const [branding, photo] = await Promise.all([fetchUserBranding(req.user.id), decodeCoverPhoto(cover_photo)]);
+    pdfGen.generateAgentAcheteurPDF({ analysis, agence_nom, agent_nom, location, surface, branding, cover_photo: photo }, res);
   } catch (error) {
     console.error('Erreur PDF agent-acheteur:', error);
     res.status(500).json({ error: error.message });
@@ -4365,11 +4378,11 @@ app.post('/api/pdf/agent-acheteur', generalLimiter, requireAuth, checkCredits, a
 
 app.post('/api/pdf/agent-vendeur', generalLimiter, requireAuth, checkCredits, async (req, res) => {
   try {
-    const { analysis, agence_nom, agent_nom, location, surface } = req.body;
+    const { analysis, agence_nom, agent_nom, location, surface, cover_photo } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
     await deductCredits(req.user.id, req.creditCost || 1);
-    const branding = await fetchUserBranding(req.user.id);
-    pdfGen.generateAgentVendeurPDF({ analysis, agence_nom, agent_nom, location, surface, branding }, res);
+    const [branding, photo] = await Promise.all([fetchUserBranding(req.user.id), decodeCoverPhoto(cover_photo)]);
+    pdfGen.generateAgentVendeurPDF({ analysis, agence_nom, agent_nom, location, surface, branding, cover_photo: photo }, res);
   } catch (error) {
     console.error('Erreur PDF agent-vendeur:', error);
     res.status(500).json({ error: error.message });
@@ -4378,7 +4391,7 @@ app.post('/api/pdf/agent-vendeur', generalLimiter, requireAuth, checkCredits, as
 
 app.post('/api/pdf/avis-valeur', generalLimiter, requireAuth, checkCredits, async (req, res) => {
   try {
-    const { analysis, location, surface, prix_m2_agent, bien_id } = req.body;
+    const { analysis, location, surface, prix_m2_agent, bien_id, cover_photo } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
     await deductCredits(req.user.id, req.creditCost || 2);
     const branding = await fetchUserBranding(req.user.id);
@@ -4392,7 +4405,8 @@ app.post('/api/pdf/avis-valeur', generalLimiter, requireAuth, checkCredits, asyn
        prix_m2_agent ? parseFloat(prix_m2_agent) : null,
        analysis, dvf ? JSON.stringify(dvf) : null, bien_id ? parseInt(bien_id) : null]
     ).catch(e => console.error('⚠️ Sauvegarde historique avis:', e.message));
-    pdfGen.generateAvisValeurPDF({ analysis, location, surface, prix_m2_agent, branding, dvf }, res);
+    const photo = await decodeCoverPhoto(cover_photo);
+    pdfGen.generateAvisValeurPDF({ analysis, location, surface, prix_m2_agent, branding, dvf, cover_photo: photo }, res);
   } catch (err) {
     console.error('Erreur PDF avis-valeur:', err);
     if (!res.headersSent) res.status(500).json({ error: err.message });
@@ -4490,18 +4504,6 @@ app.get('/api/biens/:id/avis', generalLimiter, requireAuth, async (req, res) => 
     res.status(500).json({ error: err.message });
   }
 });
-
-// Photo de couverture (data URL base64) → JPEG redimensionné, ou null si illisible
-async function decodeCoverPhoto(dataUrl) {
-  if (!dataUrl || typeof dataUrl !== 'string' || dataUrl.length > 12 * 1024 * 1024) return null;
-  try {
-    const buf = Buffer.from(dataUrl.replace(/^data:[^;]+;base64,/, ''), 'base64');
-    return await sharp(buf).rotate().resize({ width: 1600, height: 1000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
-  } catch (e) {
-    console.error('Photo de couverture PDF illisible:', e.message);
-    return null;
-  }
-}
 
 app.post('/api/pdf/marchand', generalLimiter, requireAuth, async (req, res) => {
   try {

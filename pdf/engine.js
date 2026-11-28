@@ -84,7 +84,47 @@ class Report {
       console.error('[pdf] logo illisible, repli texte :', e.message);
       this.logo = null;
     }
+    this.logoIsDefault = !!this.logo && !this.branding.logoBuffer;
+    this.closingOrphan = false;
     this.doc.on('pageAdded', () => { this.doc.x = M.left; this.doc.y = M.top; });
+  }
+
+  // Bloc final (contact, avertissement) : signale s'il se retrouve seul sur une nouvelle page
+  beginClosing(h) {
+    if (this.doc.y + h > this.bottom - EPS && !this.atTop()) {
+      this.newPage();
+      this.closingOrphan = true;
+    }
+  }
+
+  // Étape numérotée (guides de travaux) : pastille + titre
+  stepHeading(n, title, minNext = 40) {
+    const th = this.measure(title, { font: 'SB', size: 11.5, width: W - 34 });
+    this.gap(10);
+    this.ensure(th + 10 + minNext);
+    const doc = this.doc;
+    const y0 = doc.y;
+    doc.circle(M.left + 11, y0 + 8, 11).fill(C.accent);
+    this.font('B', String(n).length > 1 ? 9 : 10, C.white).text(String(n), M.left, y0 + 3.2, { width: 22, align: 'center', lineBreak: false });
+    this.font('SB', 11.5, C.ink).text(title, M.left + 32, y0 + 1, { width: W - 34, lineGap: 1 });
+    doc.y = Math.max(doc.y, y0 + 22) + 6;
+    doc.x = M.left;
+  }
+
+  // Pastille d'avis (GO / PASS / gravité…) : grande dans le corps, petite en couverture
+  badge(label, caption, kind, { size = 'large', x = M.left, y = this.doc.y } = {}) {
+    const doc = this.doc;
+    const [fg, bg] = kind === 'negative' ? [C.negative, C.negativeSoft] : kind === 'warning' ? [C.warning, C.warningSoft] : [C.accent, C.accentSoft];
+    const big = size === 'large';
+    const fs = big ? 13 : 9, hh = big ? 32 : 22, dotR = big ? 4.5 : 3, padL = big ? 28 : 19;
+    const lw = this.textWidth(label, big ? 'B' : 'SB', fs) + padL + (big ? 12 : 7);
+    doc.roundedRect(x, y, lw, hh, hh / 2).fill(bg);
+    doc.circle(x + (big ? 16 : 11), y + hh / 2, dotR).fill(fg);
+    this.font(big ? 'B' : 'SB', fs, fg).text(label, x + padL, y + (hh - fs * 1.2) / 2 + (big ? 0.5 : 0.3), { lineBreak: false });
+    if (caption) {
+      this.font('R', big ? 9 : 8.5, C.slateMid).text(this.fit(caption, 'R', big ? 9 : 8.5, W - lw - 14), x + lw + (big ? 14 : 12), y + hh / 2 - 5.5, { lineBreak: false });
+    }
+    return hh;
   }
 
   // ---------- Géométrie ----------
@@ -381,7 +421,10 @@ class Report {
     });
     const isTotal = bodyText.map((r, ri) => {
       const first = (r[0] || '').toLowerCase();
-      return /^(sous-)?total\b|^budget total|^co[uû]t total|^total/.test(first) || (body[ri][0].length > 0 && body[ri][0].every(x => x.bold) && /total/.test(first));
+      if (/^(sous-)?total\b|^budget total|^co[uû]t total|^total/.test(first)) return true;
+      // Ligne de synthèse entièrement en gras (ex : "**Cash-flow net mensuel** | **-298 €**"), en dernière position
+      const cells = body[ri].filter(c => c.length);
+      return ri === bodyText.length - 1 && bodyText.length > 1 && cells.length > 0 && cells.every(c => c.every(x => x.bold));
     });
     return { head, body, bodyText, n, numeric, isTotal };
   }
@@ -535,8 +578,31 @@ class Report {
     if (!this.logo) return 0;
     const r = Math.min(maxW / this.logo.width, maxH / this.logo.height);
     const w = this.logo.width * r, h = this.logo.height * r;
-    this.doc.image(this.logo, x, y + (maxH - h) / 2, { width: w, height: h });
+    const iy = y + (maxH - h) / 2;
+    this.doc.image(this.logo, x, iy, { width: w, height: h });
+    if (this.logoIsDefault) this._retagDefaultLogo(x, iy, w, h);
     return w;
+  }
+
+  // Le PNG RénoExpert contient le slogan "DIAGNOSTIC · IMMOBILIER · IA" : on le masque
+  // (aplat de la couleur exacte du fond) et on réécrit le slogan en vectoriel.
+  // Coordonnées relevées sur l'image 800×213 : slogan x 236→643, hauteur de capitale y 140→154.
+  _retagDefaultLogo(x, y, w, h) {
+    const doc = this.doc;
+    const sx = w / 800, sy = h / 213;
+    doc.rect(x + 226 * sx, y + 134 * sy, 428 * sx, 26 * sy).fill('#0F1F3D');
+    const text = 'ANALYSE & CHIFFRAGE IMMOBILIER';
+    doc.font('SB');
+    const f = doc._font;
+    const capRatio = (f.capHeight || 727) / 1000;
+    let size = (14.5 * sy) / capRatio;
+    doc.fontSize(size);
+    const targetW = 407 * sx;
+    const natural = doc.widthOfString(text);
+    let cs = (targetW - natural) / (text.length - 1);
+    if (cs < 0) { size = size * targetW / natural; cs = 0; }
+    const top = y + 140 * sy - ((f.ascender - (f.capHeight || 727)) / 1000) * size;
+    doc.fontSize(size).fillColor('#E6D092').text(text, x + 236 * sx, top, { characterSpacing: cs, lineBreak: false });
   }
 
   _contactLine() {
