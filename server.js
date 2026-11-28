@@ -3812,6 +3812,27 @@ app.post('/api/feedback', generalLimiter, async (req, res) => {
       [mode || 'unknown', note || '', probleme || '', location || '', userId || '', userEmail || '']
     );
     
+    // Message libre "Un retour ? Une idée ?" (bouton flottant de l'appli) : toujours notifié par e-mail
+    if (mode === 'suggestion' && NOTIFICATION_EMAIL && BREVO_API_KEY) {
+      const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const message = String(probleme || '').slice(0, 2000);
+      sendEmail(
+        NOTIFICATION_EMAIL,
+        '💡 Nouveau retour testeur sur RénoExpert',
+        emailTemplate(
+          'Nouveau retour / idée',
+          `<p>Un utilisateur vous a envoyé un message depuis l'application :</p>
+           <div style="background:#E9F4F2;padding:15px;border-radius:10px;white-space:pre-wrap;">${esc(message)}</div>
+           <ul style="padding:15px 0 0;list-style:none;">
+             <li><strong>👤 Utilisateur :</strong> ${esc(userEmail || userId || 'anonyme')}</li>
+             <li><strong>📍 ${esc(location || 'Écran non précisé')}</strong></li>
+             <li><strong>📅 Date :</strong> ${new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}</li>
+           </ul>
+           <p>Tous les retours sont aussi visibles dans /admin/feedbacks.</p>`
+        )
+      );
+    }
+
     // Notification email si feedback négatif
     if (note === '👎' && NOTIFICATION_EMAIL && BREVO_API_KEY) {
       sendEmail(
