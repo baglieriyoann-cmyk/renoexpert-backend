@@ -329,9 +329,11 @@ function drawTitleBlock(r, cfg, ctx) {
 // RENDU : ENCADRÉS MÉTIER
 // ============================================================
 
+const DPE_BOX_H = 7 * 17 + 52;
+
 function drawDPE(r, dpe) {
   const doc = r.doc;
-  const h = 7 * 17 + 52;
+  const h = DPE_BOX_H;
   r.ensure(h + 10);
   const y0 = doc.y;
   doc.roundedRect(M.left, y0, W, h, 5).fill(C.bgSoft);
@@ -433,14 +435,44 @@ function minHeightOf(r, b) {
   }
 }
 
+// Hauteur minimale à garder avec un titre : si le bloc suivant est lui-même un sous-titre,
+// on additionne aussi ce qui le suit (titre → sous-titre → tableau restent ensemble).
+function minAt(r, blocks, i, depth = 0) {
+  const b = blocks[i];
+  if (!b) return 0;
+  if (b.type === 'heading' && depth < 3) {
+    const own = b.level >= 3 && RE_STEP.test(b.text) ? 32 : r.subHeight(b.text, b.level) + 8;
+    return Math.min(own + minAt(r, blocks, i + 1, depth + 1), r.pageCapacity * 0.85);
+  }
+  let h = minHeightOf(r, b);
+  // Bloc qui porte l'encadré DPE : il voyage avec lui
+  if (r._anchor && r._anchor.block === b) h += r._anchor.height;
+  return Math.min(h, r.pageCapacity * 0.85);
+}
+
+// Hauteur complète d'un bloc (pour le garder groupé avec l'encadré DPE)
+function fullHeightOf(r, b) {
+  if (b.type === 'paragraph') return r.paragraphHeight(parseInline(b.text));
+  if (b.type === 'list') {
+    if (Report.isKvList(b)) return r.kvTableHeight(r.kvRows(b));
+    return b.items.reduce((a, it) => a + r.listItemHeight(it), 0) + 8;
+  }
+  return minHeightOf(r, b);
+}
+
 function renderBlocks(r, blocks, opts = {}) {
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
+    const anchor = r._anchor && r._anchor.block === b ? r._anchor : null;
+    if (anchor) {
+      const need = fullHeightOf(r, b) + anchor.height + 8;
+      if (need <= r.pageCapacity) r.ensure(need);
+    }
     switch (b.type) {
       case 'heading': {
         const step = b.level >= 3 && b.text.match(RE_STEP);
-        if (step) r.stepHeading(step[1], step[2] || ('Étape ' + step[1]), minHeightOf(r, blocks[i + 1]));
-        else r.subheading(b.text, Math.max(3, b.level), minHeightOf(r, blocks[i + 1]));
+        if (step) r.stepHeading(step[1], step[2] || ('Étape ' + step[1]), minAt(r, blocks, i + 1));
+        else r.subheading(b.text, Math.max(3, b.level), minAt(r, blocks, i + 1));
         break;
       }
       case 'paragraph': {
@@ -462,6 +494,11 @@ function renderBlocks(r, blocks, opts = {}) {
         break;
       default:
         break;
+    }
+    if (anchor && !anchor.drawn) {
+      anchor.drawn = true;
+      r.gap(2);
+      anchor.draw();
     }
   }
 }
@@ -550,6 +587,19 @@ function buildReport(cfg, data, opts) {
     if (dpeAfter < 0) dpeAfter = 0;
   }
   let dpeDrawn = !ctx.dpe;
+  // Option "near" : l'encadré DPE suit immédiatement la ligne qui mentionne le DPE, et voyage avec elle
+  if (ctx.dpe && cfg.dpe.near) {
+    const reDpe = /\bDPE\b|classe [ée]nerg|[ée]tiquette [ée]nerg/i;
+    let target = null;
+    for (const s of sections) {
+      target = s.blocks.find(b => (b.type === 'paragraph' && reDpe.test(b.text)) || (b.type === 'list' && b.items.some(it => reDpe.test(it.text))));
+      if (target) break;
+    }
+    if (target) {
+      dpeAfter = -1;
+      r._anchor = { block: target, height: DPE_BOX_H + 16, draw: () => { drawDPE(r, ctx.dpe); dpeDrawn = true; } };
+    }
+  }
   const titled = sections.map((s, i) => (s.title ? i : -1)).filter(i => i >= 0);
   const lastTitled = titled[titled.length - 1];
   let num = 0;
@@ -578,7 +628,7 @@ function buildReport(cfg, data, opts) {
     }
 
     if (s.title) {
-      let minNext = minHeightOf(r, first);
+      let minNext = minAt(r, s.blocks, 0);
       if (handler && handler.minNext) minNext = handler.minNext;
       if (isSynth) minNext = Math.min(r.calloutHeight({ paragraphs: blocksToCalloutParagraphs(synthHead) }) || 40, 200);
       if (isBadge) minNext = 60;

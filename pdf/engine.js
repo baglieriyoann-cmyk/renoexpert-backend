@@ -198,6 +198,8 @@ class Report {
     const h = this.sectionHeight(title);
     this.gap(16);
     this.ensure(h + minNext);
+    // L'en-tête (numéro + titre + filet) ne doit jamais être coupé par un saut de page
+    if (this.doc.y + h > this.bottom - EPS) this.newPage();
     const doc = this.doc;
     const y0 = doc.y;
     if (num != null) {

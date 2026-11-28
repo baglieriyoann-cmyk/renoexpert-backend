@@ -189,7 +189,7 @@ function generateAnnoncePDF(data, res) {
     dropTitle: /analyse/i,
     kpis,
     badge: verdictIn(/verdict|recommandation|conclusion|avis/i),
-    dpe: { after: [/dpe|[ée]nerg/i, /[ée]tat/i] },
+    dpe: { near: true, after: [/dpe|[ée]nerg/i, /[ée]tat/i] },
     intro: description && description !== 'Analyse d’annonce immobilière' && description !== "Analyse d'annonce immobilière"
       ? [{ title: 'Descriptif de l’annonce', lines: [description.length > 900 ? description.slice(0, 900) + '…' : description], kind: 'neutral' }] : [],
     synthRe: /synth[eè]se|en bref|r[ée]sum[ée]/,
