@@ -240,6 +240,9 @@ async function initDB() {
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS agence_carte_t VARCHAR(50)`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS agence_agent_nom VARCHAR(255)`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS agence_logo TEXT`);
+    // Marque blanche PDF (dossier marchand & co) : coordonnées complémentaires
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS agence_email VARCHAR(255)`);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS agence_site VARCHAR(255)`);
 
     // Table feedbacks (mise à jour avec user_id INT pour lier aux comptes)
     await pool.query(`
@@ -2916,7 +2919,7 @@ app.get('/api/prix-secteur', requireAuth, async (req, res) => {
 app.get('/api/agent/branding', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo FROM users WHERE id = $1',
+      'SELECT agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo, agence_email, agence_site FROM users WHERE id = $1',
       [req.user.id]
     );
     const row = result.rows[0] || {};
@@ -2926,7 +2929,9 @@ app.get('/api/agent/branding', requireAuth, async (req, res) => {
       agence_adresse: row.agence_adresse || '',
       agence_carte_t: row.agence_carte_t || '',
       agence_agent_nom: row.agence_agent_nom || '',
-      agence_logo: row.agence_logo || null
+      agence_logo: row.agence_logo || null,
+      agence_email: row.agence_email || '',
+      agence_site: row.agence_site || ''
     }});
   } catch (error) {
     res.json({ success: false, error: error.message });
@@ -2935,10 +2940,11 @@ app.get('/api/agent/branding', requireAuth, async (req, res) => {
 
 app.post('/api/agent/branding', requireAuth, express.json({ limit: '2mb' }), async (req, res) => {
   try {
-    const { agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo } = req.body;
+    const { agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo, agence_email, agence_site } = req.body;
+    const cut = (v, n) => (v ? String(v).trim().slice(0, n) : null) || null;
     await pool.query(
-      `UPDATE users SET agence_nom=$1, agence_telephone=$2, agence_adresse=$3, agence_carte_t=$4, agence_agent_nom=$5, agence_logo=$6 WHERE id=$7`,
-      [agence_nom || null, agence_telephone || null, agence_adresse || null, agence_carte_t || null, agence_agent_nom || null, agence_logo || null, req.user.id]
+      `UPDATE users SET agence_nom=$1, agence_telephone=$2, agence_adresse=$3, agence_carte_t=$4, agence_agent_nom=$5, agence_logo=$6, agence_email=$7, agence_site=$8 WHERE id=$9`,
+      [cut(agence_nom, 255), cut(agence_telephone, 50), cut(agence_adresse, 500), cut(agence_carte_t, 50), cut(agence_agent_nom, 255), agence_logo || null, cut(agence_email, 255), cut(agence_site, 255), req.user.id]
     );
     res.json({ success: true });
   } catch (error) {
@@ -4303,7 +4309,7 @@ app.post('/api/pdf/annonce-analyse', generalLimiter, requireAuth, async (req, re
 async function fetchUserBranding(userId) {
   try {
     const r = await pool.query(
-      'SELECT agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo FROM users WHERE id = $1',
+      'SELECT agence_nom, agence_telephone, agence_adresse, agence_carte_t, agence_agent_nom, agence_logo, agence_email, agence_site FROM users WHERE id = $1',
       [userId]
     );
     if (!r.rows.length) return {};
@@ -4314,13 +4320,16 @@ async function fetchUserBranding(userId) {
       agence_adresse: row.agence_adresse || null,
       agence_carte_t: row.agence_carte_t || null,
       agence_agent_nom: row.agence_agent_nom || null,
+      agence_email: row.agence_email || null,
+      agence_site: row.agence_site || null,
       logo_buffer: null
     };
     if (row.agence_logo) {
       try {
         const b64 = row.agence_logo.replace(/^data:[^;]+;base64,/, '');
-        branding.logo_buffer = Buffer.from(b64, 'base64');
-      } catch { /* logo malformé, ignoré */ }
+        // pdfkit ne lit que PNG/JPEG : on normalise tout logo (WebP, GIF…) en PNG
+        branding.logo_buffer = await sharp(Buffer.from(b64, 'base64')).png().toBuffer();
+      } catch { branding.logo_buffer = null; /* logo malformé, ignoré */ }
     }
     return branding;
   } catch (err) {
@@ -4482,16 +4491,35 @@ app.get('/api/biens/:id/avis', generalLimiter, requireAuth, async (req, res) => 
   }
 });
 
+// Photo de couverture (data URL base64) → JPEG redimensionné, ou null si illisible
+async function decodeCoverPhoto(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string' || dataUrl.length > 12 * 1024 * 1024) return null;
+  try {
+    const buf = Buffer.from(dataUrl.replace(/^data:[^;]+;base64,/, ''), 'base64');
+    return await sharp(buf).rotate().resize({ width: 1600, height: 1000, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
+  } catch (e) {
+    console.error('Photo de couverture PDF illisible:', e.message);
+    return null;
+  }
+}
+
 app.post('/api/pdf/marchand', generalLimiter, requireAuth, async (req, res) => {
   try {
-    const { analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie } = req.body;
+    const { analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie, cover_photo, use_branding } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
+    const cp = extraireCodePostal(location);
+    const [branding, photo, dvf] = await Promise.all([
+      use_branding === false ? Promise.resolve({}) : fetchUserBranding(req.user.id),
+      decodeCoverPhoto(cover_photo),
+      cp ? Promise.race([getDVFData(cp, extraireNomCommune(location)), new Promise(r => setTimeout(() => r(null), 8000))]).catch(() => null) : Promise.resolve(null)
+    ]);
     pdfGen.generateMarchandPDF({
-      analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie
+      analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie,
+      branding, cover_photo: photo, dvf
     }, res);
   } catch (error) {
     console.error('Erreur PDF marchand:', error);
-    res.status(500).json({ error: error.message });
+    if (!res.headersSent) res.status(500).json({ error: error.message });
   }
 });
 

@@ -1063,71 +1063,8 @@ function generateAgentPDF(data, res) {
   doc.end();
 }
 
-function generateMarchandPDF(data, res) {
-  const { analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie } = data;
-  const cleaned = simplifyTerms(analysis);
-  const prixFormate = prix_demande ? Number(prix_demande).toLocaleString('fr-FR') + ' EUR' : 'N/A';
-  
-  const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, info: { Title: 'Dossier MB - RénoExpert' }});
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', 'attachment; filename="dossier-banque.pdf"');
-  doc.pipe(res);
-  
-  fillBackground(doc);
-  
-  drawCanvaHeader(doc, {
-    titleMain: 'Dossier MB',
-    titleSub: 'Étude d\'opération Marchand de Biens — Article 1115 CGI'
-  });
-  
-  drawCanvaHeaderTable(doc, [
-    {
-      title: 'Société MB',
-      headerColor: COLORS.mintGreen,
-      content: mb_societe || 'Non précisée'
-    },
-    {
-      title: 'Bien situé',
-      headerColor: COLORS.creamYellow,
-      content: location || 'Non précisée'
-    },
-    {
-      title: 'Prix demandé',
-      headerColor: COLORS.coralRed,
-      content: prixFormate
-    },
-    {
-      title: 'Stratégie',
-      headerColor: COLORS.powderPink,
-      content: strategie || 'N/A'
-    }
-  ]);
-  
-  drawColoredCard(doc, {
-    title: 'Cadre légal',
-    content: 'Opération Marchand de Biens sous régime de l\'article 1115 du CGI : engagement de revente sous 5 ans, frais notaire à 3% du prix d\'achat.',
-    bgColor: COLORS.creamYellowBg,
-    textColor: COLORS.creamYellowDark
-  });
-  
-  renderContent(doc, cleaned);
-  
-  doc.moveDown(0.5);
-  drawColoredCard(doc, {
-    title: 'Mentions légales',
-    content: 'Ce dossier est généré à titre indicatif sur la base des informations transmises. Il ne constitue pas un conseil financier, juridique ou fiscal. Une expertise complète sur site et la validation par un professionnel (expert-comptable, notaire, banque) sont indispensables avant toute décision d\'investissement.',
-    bgColor: COLORS.coralRedBg,
-    textColor: COLORS.coralRedDark
-  });
-  
-  const range = doc.bufferedPageRange();
-  for (let i = 0; i < range.count; i++) {
-    doc.switchToPage(i);
-    drawCanvaFooter(doc, i + 1, range.count);
-  }
-  
-  doc.end();
-}
+// Dossier marchand : nouveau moteur (pdf/marchandReport.js)
+const { generateMarchandPDF } = require('./pdf/marchandReport');
 
 function generateExpressPDF(data, res) {
   const { analysis } = data;
