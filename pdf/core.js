@@ -44,6 +44,34 @@ function findTableValue(blocks, rowRe, col) {
   return null;
 }
 
+// Total d'une sous-section dont le titre correspond à headingRe (ex : « Faire faire par un artisan ») :
+// ligne « TOTAL » d'un tableau de la sous-section, ou élément « TOTAL : 75 à 145 € ».
+function findSectionTotal(blocks, headingRe) {
+  for (let i = 0; i < blocks.length; i++) {
+    const h = blocks[i];
+    if (h.type !== 'heading' || !headingRe.test(h.text)) continue;
+    for (let j = i + 1; j < blocks.length; j++) {
+      const b = blocks[j];
+      if (b.type === 'heading' && b.level <= h.level) break;
+      if (b.type === 'table') {
+        const row = b.rows.find(r => /^total\b/i.test(plainText(r[0] || '')));
+        if (row) {
+          const vals = row.slice(1).map(c => plainText(c || '')).filter(v => /\d/.test(v));
+          if (vals.length) return vals[vals.length - 1];
+        }
+      }
+      if (b.type === 'list' || b.type === 'paragraph') {
+        const texts = b.type === 'list' ? b.items.map(it => it.text) : [b.text];
+        for (const t of texts) {
+          const kv = Report.kvSplit(t);
+          if (kv && /^total\b/i.test(kv.label) && /\d/.test(kv.value)) return kv.value;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 // Ligne de tableau entière (texte brut) dont une cellule correspond à re
 function findTableRow(blocks, re) {
   for (const b of blocks) {
@@ -717,7 +745,7 @@ module.exports = {
   Report, C, M, W, PAGE,
   parse, parseInline, plainText, toSections,
   fmtEUR, fmtNumber, parseAmount, cleanText,
-  collectKV, findKV, findTableValue, findTableRow, kpiDisplay, pctDisplay, rangeDisplay, findPctInText,
+  collectKV, findKV, findTableValue, findTableRow, findSectionTotal, kpiDisplay, pctDisplay, rangeDisplay, findPctInText,
   extractDPE, extractVerdict, extractGravity,
   renderBlocks, blocksToCalloutParagraphs, minHeightOf, textCallout,
   buildReport, produce, makeBranding, cityOf, slugify

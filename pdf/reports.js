@@ -7,7 +7,7 @@
 
 const {
   C, plainText, fmtEUR, fmtNumber, parseAmount, cleanText,
-  findKV, findTableValue, findTableRow, kpiDisplay, pctDisplay, rangeDisplay, findPctInText,
+  findKV, findTableValue, findTableRow, findSectionTotal, kpiDisplay, pctDisplay, rangeDisplay, findPctInText,
   extractVerdict, extractGravity, renderBlocks, textCallout,
   produce, makeBranding, cityOf, slugify, Report
 } = require('./core');
@@ -110,8 +110,11 @@ function generateReparationPDF(data, res) {
       const b = niveauSec.blocks.find(x => x.type === 'paragraph' || x.type === 'list');
       if (b) niveau = plainText(b.type === 'paragraph' ? b.text : b.items[0].text).replace(/^\[|\]$/g, '').split(/[.—–]/)[0].trim();
     }
-    const diy = findTableValue(blocks, /soi-m[eê]me|diy|bricol/i, 1) || findTableValue(blocks, /total mat[ée]riel/i);
-    const pro = findTableValue(blocks, /artisan|professionnel/i, 1);
+    // Coûts : total de la sous-section (« Faire soi-même » / « Faire faire par un artisan »), sinon ligne du comparatif
+    const DIY_RE = /soi-m[eê]me|diy|bricol/i;
+    const PRO_RE = /faire faire|artisan|professionnel|entreprise/i;
+    const diy = findSectionTotal(blocks, DIY_RE) || findTableValue(blocks, DIY_RE, 1) || findTableValue(blocks, /total mat[ée]riel/i);
+    const pro = findSectionTotal(blocks, PRO_RE) || findTableValue(blocks, PRO_RE, 1) || findKV(ctx.kvs, /artisan|faire faire/i);
     const eco = findTableValue(blocks, /soi-m[eê]me|diy|bricol/i, 2);
     return [
       { label: 'Niveau requis', value: niveau ? cleanText(niveau) : null },
