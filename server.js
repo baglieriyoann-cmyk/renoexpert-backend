@@ -4550,19 +4550,7 @@ app.post('/api/pdf/express', generalLimiter, requireAuth, async (req, res) => {
   try {
     const { analysis } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
-    const credits = parseInt(req.user.credits || 0);
-    if (req.user.plan !== 'illimite' && credits < 1) {
-      return res.status(403).json({
-        error: 'Crédits insuffisants pour générer le PDF.',
-        code: 'CREDITS_INSUFFISANTS',
-        credits_restants: credits,
-        credits_necessaires: 1
-      });
-    }
-    if (typeof pdfGen.generateExpressPDF !== 'function') {
-      return res.status(500).json({ error: 'Service PDF Express non disponible.' });
-    }
-    await deductCredits(req.user.id, 1);
+    // Application 100 % gratuite : plus aucun contrôle de crédits
     pdfGen.generateExpressPDF({ analysis }, res);
   } catch (error) {
     console.error('Erreur PDF express:', error);
