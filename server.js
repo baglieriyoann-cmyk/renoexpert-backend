@@ -4722,7 +4722,7 @@ app.get('/admin/users', async (req, res) => {
         (SELECT MAX(GREATEST(s.last_seen_at, COALESCE(s.ended_at, s.last_seen_at)))
            FROM sessions s WHERE s.user_id = u.id) AS derniere_activite,
         (SELECT ROUND(AVG(s.duration_seconds)) FROM sessions s WHERE s.user_id = u.id AND s.duration_seconds IS NOT NULL) AS duree_moy_session
-      FROM users u ORDER BY u.created_at DESC LIMIT 200
+      FROM users u ORDER BY u.created_at DESC
     `);
 
     const rows = result.rows.map(u => {
@@ -4824,19 +4824,17 @@ app.get('/admin/users', async (req, res) => {
       + 'event.target.style.opacity="1";}'
       + 'function exporterCSV(){'
       + 'const lignes=document.querySelectorAll("table tbody tr");'
-      + 'let csv="EMAIL,NOM,ANALYSES LANCEES,PROJETS SAUVEGARDES\\n";'
+      + 'const esc=function(v){return "\\""+String(v==null?"":v).replace(/"/g,"\\"\\"")+"\\"";};'
+      + 'const entetes=Array.from(document.querySelectorAll("#users-table thead th")).map(function(th){return th.textContent.replace(/ [\\u25B2\\u25BC]$/,"").trim();});'
+      + 'let csv=entetes.map(esc).join(";")+"\\r\\n";'
       + 'lignes.forEach(ligne=>{'
       + 'if(ligne.style.display==="none")return;'
-      + 'const email=ligne.cells[0]?.textContent.trim()||"";'
-      + 'const nom=ligne.cells[1]?.textContent.trim()||"";'
-      + 'const analyses=ligne.cells[2]?.textContent.trim()||"";'
-      + 'const projets=ligne.cells[3]?.textContent.trim()||"";'
-      + 'csv+=`"${email}","${nom}","${analyses}","${projets}"\\n`;'
+      + 'csv+=Array.from(ligne.cells).map(function(c){return esc(c.textContent.trim());}).join(";")+"\\r\\n";'
       + '});'
-      + 'const blob=new Blob([csv],{type:"text/csv"});'
+      + 'const blob=new Blob(["\\uFEFF"+csv],{type:"text/csv;charset=utf-8"});'
       + 'const url=URL.createObjectURL(blob);'
       + 'const a=document.createElement("a");'
-      + 'a.href=url;a.download="renoexpert_users_filtres.csv";a.click();}'
+      + 'a.href=url;a.download="renoexpert_clients.csv";a.click();}'
       + 'document.querySelectorAll("#users-table th[data-sort]").forEach(function(th){'
       + 'th.addEventListener("click",function(){'
       + 'const key=th.dataset.sort;const type=th.dataset.type;'
