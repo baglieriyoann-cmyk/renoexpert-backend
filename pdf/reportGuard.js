@@ -16,15 +16,15 @@ function euros(value) {
   return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' €';
 }
 
-// Première ligne de la section « Recommandation finale »
-function findVerdictLine(lines) {
-  const start = lines.findIndex(l => /^#{1,3}\s.*(recommandation finale|avis final|conclusion)/i.test(l));
-  if (start < 0) return -1;
+// Titre de la section d'avis, et première ligne de texte qui le suit (hors sous-titres)
+function findVerdict(lines) {
+  const start = lines.findIndex(l => /^#{1,3}\s.*(recommandation|conclusion|avis|verdict)/i.test(l) && !/v[ée]rifier/i.test(l));
+  if (start < 0) return { start, index: -1 };
   for (let i = start + 1; i < lines.length; i++) {
-    if (/^#{1,2}\s/.test(lines[i])) return -1;
-    if (lines[i].trim()) return i;
+    if (/^#{1,2}\s/.test(lines[i])) break;
+    if (lines[i].trim() && !/^#/.test(lines[i])) return { start, index: i };
   }
-  return -1;
+  return { start, index: -1 };
 }
 
 const UNVERIFIED_VERDICT = '🟡 Avis à confirmer';
@@ -37,29 +37,28 @@ function alignMentions(lines, index, label) {
 
 function applyVerdict(analysis, check, askingPrice) {
   let lines = analysis.split('\n');
-  const index = findVerdictLine(lines);
-  if (index < 0) return analysis;
-  const line = lines[index];
-  const plain = line.replace(/[*_#>\[\]]/g, '').replace(/^[^A-Za-zÀ-ÿ]+/, '');
   const unverified = !check.complete || !check.textVerified;
-  // Gabarit recopié, ou avis négatif : on n'y touche pas
-  if (/\s\/\s/.test(plain.slice(0, 40)) || /^(?:NO GO|PASS)\b/i.test(plain) || line.includes('🔴')) return analysis;
+  let { start, index } = findVerdict(lines);
+  const line = index < 0 ? '' : lines[index];
+  const plain = line.replace(/[*_#>\[\]]/g, '').replace(/^[^A-Za-zÀ-ÿ]+/, '')
+    .replace(/^(?:Avis(?: final)?|Recommandation(?: finale)?|Verdict|Conclusion)\s*:\s*/i, '');
+  const template = /\s\/\s/.test(plain.slice(0, 40));
+  // Un avis négatif reste tel quel
+  if (!template && (/^(?:NO GO|PASS)\b/i.test(plain) || line.includes('🔴'))) return analysis;
   if (/^Avis à confirmer/i.test(plain)) return alignMentions(lines, index, 'avis à confirmer').join('\n');
-  const go = /^GO\b/i.test(plain);
-  // Autres formulations favorables : requalifiées seulement si les chiffres ne sont pas vérifiés
-  const favorable = /🟢|🟡|🟠/.test(line) || /^(?:Acheter|N[ée]gocier|Favorable|Avis favorable|Bon investissement|Opération recommandée)/i.test(plain);
-  if (!go && !(unverified && favorable)) return analysis;
-  const conditional = /^GO\s+avec\s+n[ée]gociation/i.test(plain);
-  const rest = plain.replace(/^(?:GO(?:\s+avec\s+n[ée]gociation)?|Acheter|N[ée]gocier|Favorable|Avis favorable|Bon investissement|Opération recommandée)/i, '').replace(/^[\s—–:.,\-]+/, '');
+
+  const go = !template && /(?<!NO )(?<![\wÀ-ÿ])GO(?![\wÀ-ÿ])/.test(plain);
+  const conditional = go && /GO\s+avec\s+n[ée]gociation/i.test(plain);
+  const favorable = !template && (/🟢|🟡|🟠/.test(line) || /^(?:Acheter|N[ée]gocier|Favorable|Avis favorable|Bon investissement|Opération recommandée)/i.test(plain));
 
   let verdict = null;
   if (!check.complete) {
     verdict = UNVERIFIED_VERDICT + ' — les chiffres de l’opération n’ont pas pu être contrôlés.';
   } else if (!check.textVerified) {
     verdict = UNVERIFIED_VERDICT + ' — des montants cités dans le texte ne concordent pas avec les tableaux ou n’ont pas pu leur être rapprochés.';
-  } else if (check.margin <= 0) {
+  } else if (go && check.margin <= 0) {
     verdict = UNVERIFIED_VERDICT + ' — la marge brute recalculée est nulle ou négative.';
-  } else if (!conditional) {
+  } else if (go && !conditional) {
     const asked = Number(askingPrice) > 0 ? Number(askingPrice) : check.purchase;
     const recommended = check.scenarios.find(s => /recommand/i.test(s.label));
     if (recommended && recommended.purchase < asked - 500) {
@@ -69,11 +68,20 @@ function applyVerdict(analysis, check, askingPrice) {
     }
   }
   if (!verdict) return conditional ? alignMentions(lines, index, 'GO avec négociation').join('\n') : analysis;
-  lines[index] = verdict;
-  lines = alignMentions(lines, index, verdict.startsWith(UNVERIFIED_VERDICT) ? 'avis à confirmer' : 'GO avec négociation');
-  // Le reste de l'ancienne ligne est conservé, sans y laisser un « GO »
-  if (rest) lines.splice(index + 1, 0, '', ...alignMentions([rest], -1, verdict.startsWith(UNVERIFIED_VERDICT) ? 'avis à confirmer' : 'GO avec négociation'));
-  return lines.join('\n');
+
+  const label = verdict.startsWith(UNVERIFIED_VERDICT) ? 'avis à confirmer' : 'GO avec négociation';
+  // La ligne d'avis reconnue est remplacée ; sinon le verdict est ajouté sans rien effacer
+  if (go || favorable) {
+    const rest = plain.replace(/^(?:GO(?:\s+avec\s+n[ée]gociation)?|Acheter|N[ée]gocier|Favorable|Avis favorable|Bon investissement|Opération recommandée)/i, '').replace(/^[\s—–:.,\-]+/, '');
+    lines.splice(index, 1, verdict, ...(rest ? ['', ...alignMentions([rest], -1, label)] : []));
+  } else if (start >= 0) {
+    index = start + 1;
+    lines.splice(index, 0, verdict, '');
+  } else {
+    lines.push('', '## Recommandation finale', verdict);
+    index = lines.length - 1;
+  }
+  return alignMentions(lines, index, label).join('\n');
 }
 
 function guardMerchantReport(markdown, { prix_demande } = {}) {

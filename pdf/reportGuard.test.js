@@ -111,6 +111,26 @@ test('les objectifs de travaux et la réglementation ne sont pas effacés', () =
   assert.ok(out.includes(kept));
 });
 
+test('aucun GO non vérifié ne subsiste, quelle que soit sa formulation', () => {
+  for (const ending of ['## Recommandation finale\n**Avis : GO**', '## Recommandation finale\nRecommandation : GO avec négociation.',
+    '## Recommandation finale\nL’opération est à lancer : GO.', '## Recommandation finale\n### Avis\n🟢 GO', '## Notre avis\nGO', '## Calendrier\nDécision : GO.']) {
+    const input = sample({ frais: 'à confirmer' }).split('## Recommandation finale')[0] + ending;
+    const { analysis } = guardMerchantReport(input, { prix_demande: '110000' });
+    assert.doesNotMatch(analysis, /\bGO\b|🟢/, ending);
+    assert.match(analysis, /🟡 Avis à confirmer —/, ending);
+    assert.equal(guardMerchantReport(analysis, { prix_demande: '110000' }).analysis, analysis, ending);
+  }
+  const refused = sample({ frais: 'à confirmer', avis: '**Avis : PASS** — trop cher.' });
+  assert.match(guardMerchantReport(refused, {}).analysis, /\*\*Avis : PASS\*\*/);
+});
+
+test('une contradiction dans les hypothèses financières est corrigée sans toucher aux montants', () => {
+  const input = sample().replace('## Prix d', '### Hypothèses retenues\n- Aucun DPE fourni, classe actuelle E.\n- Isolation (DPE E) : 8 000 €\n\n## Prix d');
+  const out = documentCheck.addDocumentSection(input, { dpe: [dpeD], surfaces: [] }, context);
+  assert.doesNotMatch(out, /Aucun DPE fourni/);
+  assert.match(out, /- Isolation \(DPE E\) : 8 000 €/);
+});
+
 test('plusieurs DPE ou surfaces : rien n’est choisi d’office', () => {
   const out = documentCheck.addDocumentSection(sample(), {
     dpe: [dpeD, { portee: 'logement', classe_energie: 'F' }],

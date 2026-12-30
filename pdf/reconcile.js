@@ -99,9 +99,9 @@ function reconcileWithDocuments(analysis, section) {
   let changed = false;
   let financial = false;
   const lines = String(analysis).split('\n').map(line => {
-    // Les tableaux financiers relèvent du contrôle financier, pas de celui-ci
+    // Dans les parties financières, tableaux et lignes de montants sont laissés au contrôle financier
     if (/^##\s/.test(line)) financial = /tableau financier|bilan financier|prix d.?achat|sc[ée]nario/i.test(line);
-    if (financial) return line;
+    if (financial && (line.includes('|') || /:[^:]*\d\s*(?:€|%)/.test(line))) return line;
     const next = fixLine(line, state);
     if (next !== line) changed = true;
     return next;
