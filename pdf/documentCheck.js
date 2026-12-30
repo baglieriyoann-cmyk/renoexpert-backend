@@ -5,7 +5,7 @@
 // puis comparées ici sans rien remplacer des saisies de l'utilisateur.
 
 const { insertSection, removeSection, extractSection } = require('./sections');
-const { extractDPE } = require('./core');
+const { reconcileWithDocuments } = require('./reconcile');
 
 const SECTION_TITLE = 'Contrôle des documents';
 
@@ -74,51 +74,78 @@ function dpeLine(dpe, now) {
   return line + '.';
 }
 
-// facts = null : le relevé a échoué
-function documentLines(facts, { analysis, surface, lots, documentCount, now }) {
-  const lines = [`- Documents reçus par l’analyse : ${documentCount}.`];
-  if (!facts) {
-    lines.push('- Le relevé automatique n’a pas abouti : vérifiez le DPE et la surface directement sur les pièces.');
+const validDpe = facts => ((facts && facts.dpe) || []).filter(d => d && /^[A-G]$/.test(d.classe_energie));
+const validSurfaces = facts => ((facts && facts.surfaces) || []).filter(s => s && s.m2 > 0);
+const unique = list => [...new Map(list.map(item => [JSON.stringify(item), item])).values()];
+const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+const UNVERIFIED = '- **État documentaire : non vérifié.** Vérifiez le DPE et la surface directement sur les pièces.';
+
+// Ne rapproche que des surfaces de même portée
+function surfaceLines(surfaces, { surface, lots, lotCount }) {
+  const lotList = Array.isArray(lots) ? lots : [];
+  const several = lotCount > 1;
+  return surfaces.map(s => {
+    const measured = `${number(s.m2)} m² (${s.type})`;
+    const name = s.lot ? ` (${s.lot})` : '';
+    let typed = null;
+    let scope = '';
+    if (several) {
+      const match = s.lot ? lotList.filter(l => sameName(l.name, s.lot)) : [];
+      if (match.length === 1 && surfaces.filter(x => sameName(x.lot, s.lot)).length === 1 && Number(match[0].m2) > 0) {
+        typed = Number(match[0].m2);
+        scope = ` (${match[0].name})`;
+      }
+    } else if (surfaces.length === 1) {
+      const habitable = lotList.length === 1 ? Number(lotList[0].m2) : 0;
+      typed = habitable > 0 ? habitable : Number(surface) > 0 ? Number(surface) : null;
+      if (typed && !(habitable > 0)) scope = ' (surface totale saisie)';
+    }
+    if (!typed) return `- Surface mesurée dans le document${name} : ${measured} — à confirmer : portée non déterminée, non comparée à la saisie.`;
+    const gap = Math.abs(s.m2 - typed);
+    if (gap < 0.5) return `- Surface${scope} : saisie ${number(typed)} m², document ${measured} — concordantes.`;
+    return `- **Surface à confirmer**${scope} — saisie : ${number(typed)} m² ; document : ${measured}. Écart de ${number(gap)} m² : la saisie est conservée pour les calculs au m².`;
+  });
+}
+
+// facts = null : le relevé a échoué. afterRefine : documents ajoutés à un rapport existant
+function documentLines(facts, context) {
+  const { documentCount, afterRefine, now } = context;
+  const lotCount = Number(context.lotCount) || (Array.isArray(context.lots) ? context.lots.length : 0);
+  const lines = [`- Documents reçus ${afterRefine ? 'lors de l’affinement' : 'par l’analyse'} : ${documentCount}.`];
+  const dpeList = unique(validDpe(facts));
+  const surfaces = unique(validSurfaces(facts));
+  if (!facts || (afterRefine && !dpeList.length && !surfaces.length)) {
+    lines.push(facts ? '- Aucun DPE ni surface n’a été relevé dans les nouveaux documents.' : '- Le relevé automatique n’a pas abouti.');
+    if (afterRefine) lines.push('- Le relevé précédent n’est pas repris : il ne portait pas sur ces fichiers.');
+    lines.push(UNVERIFIED);
     return lines;
   }
-  const dpeList = Array.isArray(facts.dpe) ? facts.dpe.filter(d => d && /^[A-G]$/.test(d.classe_energie)) : [];
-  const surfaces = Array.isArray(facts.surfaces) ? facts.surfaces.filter(s => s && s.m2 > 0) : [];
-
-  dpeList.forEach(d => lines.push(dpeLine(d, now)));
-  if (!dpeList.length) lines.push('- Aucun DPE identifié dans les documents transmis.');
+  if (afterRefine) lines.push('- Ce relevé porte uniquement sur les documents ajoutés.');
 
   const own = dpeList.filter(d => d.portee !== 'immeuble');
-  if (own.length === 1) {
-    const documented = own[0].classe_energie;
-    const written = extractDPE(analysis);
-    if (written && written.current !== documented) {
-      lines.push(`- **Écart à corriger** : le texte du rapport retient la classe ${written.current}, le document indique ${documented}. Le chiffrage énergétique est à revoir sur la base du document.`);
-    }
-    if (/aucun (?:document|DPE)[^.\n]{0,30}(?:fourni|transmis)/i.test(analysis)) {
-      lines.push('- **Écart à corriger** : le texte affirme qu’aucun DPE n’a été fourni, alors qu’un DPE figure dans les documents.');
-    }
-  }
-
-  const lotList = Array.isArray(lots) ? lots : [];
-  const typed = lotList.length === 1 && Number(lotList[0].m2) > 0 ? Number(lotList[0].m2) : Number(surface);
-  surfaces.forEach(s => {
-    const measured = `${number(s.m2)} m² (${s.type})`;
-    // La comparaison n'a de sens que s'il n'y a qu'un logement
-    if (lotList.length > 1 || surfaces.length > 1 || !(typed > 0)) {
-      lines.push(`- Surface mesurée dans le document${s.lot ? ` (${s.lot})` : ''} : ${measured} — à rapprocher de la saisie.`);
-    } else if (Math.abs(s.m2 - typed) >= 0.5) {
-      lines.push(`- **Surface à confirmer** — saisie : ${number(typed)} m² ; document : ${measured}. Écart de ${number(Math.abs(s.m2 - typed))} m² : les calculs au m² reposent sur la saisie.`);
-    } else {
-      lines.push(`- Surface : saisie ${number(typed)} m², document ${measured} — concordantes.`);
-    }
+  const confirmed = own.length === 1 && lotCount <= 1;
+  dpeList.forEach(d => {
+    const line = dpeLine(d, now);
+    lines.push(confirmed ? line : line.replace('classe actuelle :', 'classe relevée :'));
   });
-  return lines;
+  if (!dpeList.length) lines.push('- Aucun DPE identifié dans les documents transmis.');
+  if (own.length && !confirmed) lines.push('- DPE : rapprochement à confirmer (plusieurs DPE ou plusieurs lots, aucun n’est retenu d’office).');
+  if (own.length) lines.push('- Le DPE décrit le bien avant travaux : la classe après rénovation n’est pas connue.');
+
+  return lines.concat(surfaceLines(surfaces, { ...context, lotCount }));
+}
+
+// Met le texte en accord avec la section, puis la replace après la synthèse
+function placeSection(analysis, lines) {
+  const fixed = reconcileWithDocuments(analysis, lines.join('\n'));
+  const note = '- Les passages du rapport contraires à ces documents ont été remplacés. Le chiffrage énergétique reste à revoir sur la base des pièces.';
+  const body = fixed.changed && !lines.includes(note) ? lines.concat(note) : lines;
+  return insertSection(fixed.analysis, SECTION_TITLE, body, 1);
 }
 
 function addDocumentSection(markdown, facts, context) {
-  const analysis = removeSection(markdown, SECTION_TITLE);
-  const lines = documentLines(facts, { now: new Date(), ...context, analysis });
-  return insertSection(analysis, SECTION_TITLE, lines, 1);
+  return placeSection(removeSection(markdown, SECTION_TITLE), documentLines(facts, { now: new Date(), ...context }));
 }
 
 // Pour l'affinement : le modèle réécrit le rapport sans la section, on la replace ensuite
@@ -128,12 +155,10 @@ function takeDocumentSection(markdown) {
 
 function restoreDocumentSection(markdown, previous) {
   const analysis = removeSection(markdown, SECTION_TITLE);
-  return previous ? insertSection(analysis, SECTION_TITLE, previous.split('\n'), 1) : analysis;
+  return previous ? placeSection(analysis, previous.split('\n')) : analysis;
 }
-
-const hasFacts = facts => !!facts && ((facts.dpe || []).length > 0 || (facts.surfaces || []).length > 0);
 
 module.exports = {
   SECTION_TITLE, EXTRACTION_PROMPT, EXTRACTION_TOOL,
-  addDocumentSection, takeDocumentSection, restoreDocumentSection, hasFacts
+  addDocumentSection, takeDocumentSection, restoreDocumentSection
 };

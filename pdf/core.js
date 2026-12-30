@@ -126,8 +126,13 @@ function rangeDisplay(a, b) {
 // Classe DPE actuelle / visée, uniquement sur des lignes qui parlent explicitement de DPE
 function extractDPE(text, kvs) {
   const L = '([A-G])';
+  // Documents non vérifiés ou non rapprochés : mieux vaut aucun encadré qu'une classe choisie au hasard
+  if (/DPE : rapprochement à confirmer|État documentaire : non vérifié/.test(String(text || ''))) return null;
+  // Classe relevée dans un document joint : elle décrit le bien avant travaux, sans classe projetée
+  const documented = [...String(text || '').matchAll(/DPE relevé dans le document joint[^\n]*?classe actuelle : ([A-G])\b/g)];
+  if (documented.length === 1) return { current: documented[0][1], target: null, documented: true };
   let current = null, target = null;
-  const lines = String(text || '').split('\n').map(l => stripEmojis(l).replace(/[*_`#|>]/g, ' ').replace(/\s+/g, ' '));
+  const lines = String(text || '').split('\n').filter(l => !/DPE de l’immeuble relevé/.test(l)).map(l => stripEmojis(l).replace(/[*_`#|>]/g, ' ').replace(/\s+/g, ' '));
   for (const l of lines) {
     if (!/\bDPE\b|classe [ée]nerg|[ée]tiquette [ée]nerg|classe estim/i.test(l)) continue;
     let m = l.match(new RegExp('(?:^|[\\s:(])' + L + '\\s*(?:→|->|=>|›|➜|vers)\\s*(?:la\\s+)?(?:classe\\s+)?' + L + '(?=$|[\\s).,;:])'));
@@ -144,9 +149,6 @@ function extractDPE(text, kvs) {
       if (m) current = m[1].toUpperCase();
     }
   }
-  // La classe relevée dans un document joint prime sur celle du texte (un seul DPE de logement)
-  const documented = [...String(text || '').matchAll(/DPE relevé dans le document joint[^\n]*?classe actuelle : ([A-G])\b/g)];
-  if (documented.length === 1) current = documented[0][1];
   if (!current && kvs) {
     const v = findKV(kvs, /classe (dpe|estim|[ée]nerg)|^dpe\b/i);
     const m = v && v.match(/\b([A-G])\b/);
@@ -394,7 +396,7 @@ function drawDPE(r, dpe) {
     by += 17;
   });
   const rx = M.left + 300;
-  r.font('SB', 7.5, C.muted).text(dpe.target ? 'PROJECTION' : 'CLASSE ACTUELLE', rx, y0 + 44, { characterSpacing: 0.6, lineBreak: false });
+  r.font('SB', 7.5, C.muted).text(dpe.target ? 'PROJECTION' : dpe.documented ? 'AVANT TRAVAUX (DOCUMENT)' : 'CLASSE ACTUELLE', rx, y0 + 44, { characterSpacing: 0.6, lineBreak: false });
   const big = dpe.target ? `${dpe.current}  →  ${dpe.target}` : dpe.current;
   r.font('B', 30, C.ink).text(big, rx, y0 + 60, { lineBreak: false });
   if (dpe.target) {

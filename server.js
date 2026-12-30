@@ -24,6 +24,7 @@ const pdfGen = require('./pdfGenerator');
 const sharp = require('sharp');
 const { guardMerchantReport } = require('./pdf/reportGuard');
 const documentCheck = require('./pdf/documentCheck');
+const { createAdminAuth } = require('./adminAuth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -182,6 +183,10 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN
 if (!process.env.ADMIN_TOKEN) {
   console.warn('⚠️  ADMIN_TOKEN non défini — token aléatoire généré (perdu au redémarrage). Définissez ADMIN_TOKEN dans Railway !');
 }
+// Pages et routes d'administration : jamais de jeton dans l'adresse (voir adminAuth.js)
+const adminAuth = createAdminAuth(ADMIN_TOKEN);
+const adminLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, name: 'admin', message: 'Trop de tentatives. Réessayez dans 15 minutes.' });
+app.post('/admin/login', adminLimiter, adminAuth.login);
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
 const BREVO_API_KEY = process.env.BREVO_API_KEY || '';
 const NOTIFICATION_EMAIL = process.env.NOTIFICATION_EMAIL || ADMIN_EMAIL;
@@ -1016,6 +1021,12 @@ function extraireNomCommune(location) {
   if (!location) return null;
   const m = String(location).match(/\b\d{5}\b\s*[,;]?\s*(.+)$/);
   return m ? (m[1].trim() || null) : null;
+}
+
+// Routes d'administration : un jeton placé dans l'adresse est refusé
+function refuseUrlToken(req, res, next) {
+  if (req.query.token !== undefined) return res.status(401).json({ error: 'Jeton refusé dans l’adresse : utilisez l’en-tête Authorization.' });
+  next();
 }
 
 // Middleware pour vérifier l'authentification
@@ -2813,12 +2824,8 @@ app.get('/', (req, res) => {
 });
 
 // Route de DIAGNOSTIC DVF : teste chaque source et renvoie le détail (pour debug)
-// Usage : https://...railway.app/api/dvf-test?cp=60280&token=ADMIN_TOKEN
-app.get('/api/dvf-test', async (req, res) => {
-  // Protégé : nécessite le token admin pour éviter l'exposition en prod
-  if (req.query.token !== process.env.ADMIN_TOKEN) {
-    return res.status(403).json({ error: 'Accès refusé' });
-  }
+// Usage : https://...railway.app/api/dvf-test?cp=60280 (en-tête « Authorization: Bearer <ADMIN_TOKEN> »)
+app.get('/api/dvf-test', adminAuth.requireApi, async (req, res) => {
   const cp = req.query.cp || '60200';
   const commune = req.query.commune || '';
   const diag = { code_postal: cp, commune, sources: {} };
@@ -3053,16 +3060,14 @@ app.get('/api/agent/dpe-ademe', requireAuth, async (req, res) => {
 });
 
 // Admin : lire / modifier les coefficients DPE
-app.get('/api/admin/dpe-coefficients', async (req, res) => {
-  if (req.query.token !== ADMIN_TOKEN) return res.status(403).json({ error: 'Accès refusé' });
+app.get('/api/admin/dpe-coefficients', adminAuth.requireApi, async (req, res) => {
   try {
     const r = await pool.query('SELECT * FROM dpe_coefficients ORDER BY classe');
     res.json({ success: true, coefficients: r.rows });
   } catch (err) { res.json({ success: false, error: err.message }); }
 });
 
-app.post('/api/admin/dpe-coefficients', express.json(), async (req, res) => {
-  if (req.body.token !== ADMIN_TOKEN) return res.status(403).json({ error: 'Accès refusé' });
+app.post('/api/admin/dpe-coefficients', express.json(), adminAuth.requireApi, async (req, res) => {
   const { classe, ajustement_pct, description } = req.body;
   if (!classe) return res.json({ success: false, error: 'classe requis' });
   try {
@@ -3837,8 +3842,13 @@ Nombre de lots : ${nb_lots}
       newDocuments.length ? extractDocumentFacts(newDocuments, docLabels.slice(0, newDocuments.length)) : Promise.resolve(null)
     ]);
     // De nouvelles valeurs remplacent le contrôle précédent ; sinon on le conserve
-    const checked = documentCheck.hasFacts(facts) || (newDocuments.length && !previousSection)
-      ? documentCheck.addDocumentSection(rawAnalysis, facts, { surface, documentCount: newDocuments.length })
+    // Nouveaux documents : le contrôle ne porte que sur eux (échec compris). Sinon on conserve l'existant
+    const habitable = Number(req.body.surface_habitable);
+    const checked = newDocuments.length
+      ? documentCheck.addDocumentSection(rawAnalysis, facts, {
+          surface, lotCount: nb_lots, lots: Number(nb_lots) === 1 && habitable > 0 ? [{ m2: habitable }] : [],
+          documentCount: newDocuments.length, afterRefine: true
+        })
       : documentCheck.restoreDocumentSection(rawAnalysis, previousSection);
     const { analysis } = guardMerchantReport(checked, { prix_demande });
     await incrementAnalysesCounter(req.user.id, getModeFromReq(req), req.creditCost || 0);
@@ -4329,7 +4339,7 @@ app.post('/api/liste-attente', generalLimiter, async (req, res) => {
 });
 
 // Route admin : voir les prospects, questionnaires et liste d'attente
-app.get('/api/admin/prospects', requireAuth, async (req, res) => {
+app.get('/api/admin/prospects', refuseUrlToken, requireAuth, async (req, res) => {
   if (req.user.plan !== 'illimite') return res.status(403).json({ error: 'Accès réservé admin' });
   try {
     const prospects = await pool.query('SELECT email, mode, created_at FROM prospects ORDER BY created_at DESC LIMIT 500');
@@ -4614,30 +4624,8 @@ app.post('/api/pdf/express', generalLimiter, requireAuth, async (req, res) => {
 // DASHBOARD ADMIN
 // ============================================================
 
-app.get('/admin/feedbacks', async (req, res) => {
+app.get('/admin/feedbacks', adminAuth.requirePage, async (req, res) => {
   try {
-    const token = req.query.token;
-    if (!token || token !== ADMIN_TOKEN) {
-      return res.status(401).send(`
-        <!DOCTYPE html>
-        <html><head><meta charset="UTF-8"><title>Admin</title>
-        <style>
-          body{font-family:sans-serif;background:linear-gradient(135deg,#0066ff,#4d94ff);min-height:100vh;display:flex;align-items:center;justify-content:center;margin:0;padding:20px}
-          .box{background:white;padding:40px;border-radius:16px;max-width:400px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,0.3)}
-          h1{color:#0066ff;margin-bottom:10px}
-          p{color:#666;margin-bottom:20px;font-size:14px}
-          input{width:100%;padding:12px;border:2px solid #e0e0e0;border-radius:8px;font-size:15px;margin-bottom:15px;box-sizing:border-box}
-          button{width:100%;padding:12px;background:#0066ff;color:white;border:none;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer}
-          .err{color:#f44336;font-size:13px;margin-bottom:10px}
-        </style></head>
-        <body><div class="box">
-          <h1>🔐 Admin RénoExpert</h1>
-          <p>Entrez votre token d'administration</p>
-          ${token && token !== ADMIN_TOKEN ? '<div class="err">❌ Token incorrect</div>' : ''}
-          <form method="GET"><input type="password" name="token" placeholder="Token admin" required autofocus><button>🔓 Se connecter</button></form>
-        </div></body></html>
-      `);
-    }
     
     const feedbacksResult = await pool.query('SELECT * FROM feedbacks ORDER BY created_at DESC LIMIT 100');
     const feedbacks = feedbacksResult.rows;
@@ -4698,9 +4686,9 @@ app.get('/admin/feedbacks', async (req, res) => {
         </div>
         
         <div class="tabs">
-          <a href="/admin/feedbacks?token=${encodeURIComponent(token)}" class="tab active">📋 Feedbacks</a>
-          <a href="/admin/users?token=${encodeURIComponent(token)}" class="tab">👥 Utilisateurs</a>
-          <a href="/admin/analytics?token=${encodeURIComponent(token)}" class="tab">📈 Activité</a>
+          <a href="/admin/feedbacks" class="tab active">📋 Feedbacks</a>
+          <a href="/admin/users" class="tab">👥 Utilisateurs</a>
+          <a href="/admin/analytics" class="tab">📈 Activité</a>
         </div>
         
         <div class="section">
@@ -4721,7 +4709,7 @@ app.get('/admin/feedbacks', async (req, res) => {
                 `).join('')}
               </tbody>
             </table>
-            <a href="/admin/feedbacks/export?token=${encodeURIComponent(token)}" class="btn">📥 Télécharger CSV</a>
+            <a href="/admin/feedbacks/export" class="btn">📥 Télécharger CSV</a>
           `}
         </div>
       </div></body></html>
@@ -4734,10 +4722,9 @@ app.get('/admin/feedbacks', async (req, res) => {
 
 // Page utilisateurs
 // ── ADMIN : recharger les crédits d'un utilisateur ──────────────
-app.post('/api/admin/credits', async (req, res) => {
+app.post('/api/admin/credits', adminAuth.requireApi, async (req, res) => {
   try {
-    const { token, email, credits, action } = req.body;
-    if (!token || token !== ADMIN_TOKEN) return res.status(401).json({ error: 'Non autorisé' });
+    const { email, credits, action } = req.body;
     if (!email || credits === undefined) return res.status(400).json({ error: 'Email et crédits requis' });
     const nb = parseInt(credits);
     if (isNaN(nb) || nb < 0) return res.status(400).json({ error: 'Nombre invalide' });
@@ -4760,10 +4747,8 @@ app.post('/api/admin/credits', async (req, res) => {
   }
 });
 
-app.get('/admin/users', async (req, res) => {
+app.get('/admin/users', adminAuth.requirePage, async (req, res) => {
   try {
-    const token = req.query.token;
-    if (!token || token !== ADMIN_TOKEN) return res.redirect('/admin/feedbacks');
 
     const result = await pool.query(`
       SELECT u.id, u.email, u.nom, u.plan, u.created_at, u.last_login,
@@ -4819,9 +4804,9 @@ app.get('/admin/users', async (req, res) => {
       + '</style></head><body><div class="container">'
       + '<header><h1>&#128101; Utilisateurs R&eacute;noExpert</h1><div style="font-size:13px;opacity:.8;margin-top:6px">' + result.rows.length + ' comptes inscrits</div></header>'
       + '<div class="tabs">'
-      + '<a href="/admin/feedbacks?token=' + encodeURIComponent(token) + '" class="tab">&#128203; Feedbacks</a>'
-      + '<a href="/admin/users?token=' + encodeURIComponent(token) + '" class="tab active">&#128101; Utilisateurs</a>'
-      + '<a href="/admin/analytics?token=' + encodeURIComponent(token) + '" class="tab">&#128200; Activité</a>'
+      + '<a href="/admin/feedbacks" class="tab">&#128203; Feedbacks</a>'
+      + '<a href="/admin/users" class="tab active">&#128101; Utilisateurs</a>'
+      + '<a href="/admin/analytics" class="tab">&#128200; Activité</a>'
       + '</div>'
       + '<div class="section"><h2>Liste des utilisateurs</h2>'
       + '<div id="filtres-users" style="margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;">'
@@ -4849,7 +4834,7 @@ app.get('/admin/users', async (req, res) => {
       + 'const nb=parseInt(document.getElementById("nb-"+userId).value);'
       + 'if(isNaN(nb))return;'
       + 'try{const r=await fetch("/api/admin/credits",{method:"POST",headers:{"Content-Type":"application/json"},'
-      + 'body:JSON.stringify({token:"' + token + '",email,credits:nb,action})});'
+      + 'body:JSON.stringify({email,credits:nb,action})});'
       + 'const d=await r.json();'
       + 'if(d.success){const b=document.getElementById("credits-"+userId);'
       + 'if(b){b.textContent=d.credits+" cr.";b.className="credits-badge "+(d.credits>0?"credits-ok":"credits-zero");}'
@@ -4910,30 +4895,8 @@ app.get('/admin/users', async (req, res) => {
 });
 
 // SUIVI D'ACTIVITÉ — vue admin (preuve d'engagement bêta-testeurs pour Google Play Console)
-app.get('/admin/analytics', async (req, res) => {
+app.get('/admin/analytics', adminAuth.requirePage, async (req, res) => {
   try {
-    const token = req.query.token;
-    if (!token || token !== ADMIN_TOKEN) {
-      return res.status(401).send(`
-        <!DOCTYPE html><html><head><meta charset="UTF-8"><title>Admin - RénoExpert</title>
-        <style>
-          *{margin:0;padding:0;box-sizing:border-box}
-          body{font-family:-apple-system,sans-serif;background:#f5f7fb;display:flex;align-items:center;justify-content:center;height:100vh}
-          .box{background:white;padding:40px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,0.1);max-width:380px;width:90%}
-          h1{color:#0066ff;margin-bottom:10px}
-          p{color:#666;margin-bottom:20px;font-size:14px}
-          input{width:100%;padding:12px;border:2px solid #e0e0e0;border-radius:8px;font-size:15px;margin-bottom:15px;box-sizing:border-box}
-          button{width:100%;padding:12px;background:#0066ff;color:white;border:none;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer}
-          .err{color:#f44336;font-size:13px;margin-bottom:10px}
-        </style></head>
-        <body><div class="box">
-          <h1>🔐 Admin RénoExpert</h1>
-          <p>Entrez votre token d'administration</p>
-          ${token && token !== ADMIN_TOKEN ? '<div class="err">❌ Token incorrect</div>' : ''}
-          <form method="GET"><input type="password" name="token" placeholder="Token admin" required autofocus><button>🔓 Se connecter</button></form>
-        </div></body></html>
-      `);
-    }
 
     const totalSessions = await pool.query('SELECT COUNT(*) as total FROM user_sessions');
     const totalActions = await pool.query('SELECT COUNT(*) as total FROM user_activity_logs');
@@ -5003,9 +4966,9 @@ app.get('/admin/analytics', async (req, res) => {
         </header>
 
         <div class="tabs">
-          <a href="/admin/feedbacks?token=${encodeURIComponent(token)}" class="tab">📋 Feedbacks</a>
-          <a href="/admin/users?token=${encodeURIComponent(token)}" class="tab">👥 Utilisateurs</a>
-          <a href="/admin/analytics?token=${encodeURIComponent(token)}" class="tab active">📈 Activité</a>
+          <a href="/admin/feedbacks" class="tab">📋 Feedbacks</a>
+          <a href="/admin/users" class="tab">👥 Utilisateurs</a>
+          <a href="/admin/analytics" class="tab active">📈 Activité</a>
         </div>
 
         <div class="stats">
@@ -5078,10 +5041,8 @@ app.get('/admin/analytics', async (req, res) => {
   }
 });
 
-app.get('/admin/feedbacks/export', async (req, res) => {
+app.get('/admin/feedbacks/export', adminAuth.requirePage, async (req, res) => {
   try {
-    const token = req.query.token;
-    if (!token || token !== ADMIN_TOKEN) return res.status(401).send('Non autorisé');
     
     const result = await pool.query('SELECT * FROM feedbacks ORDER BY created_at DESC');
     let csv = 'Date,Heure,Mode,Note,Email,Localisation,Probleme\n';
@@ -5102,7 +5063,7 @@ app.get('/admin/feedbacks/export', async (req, res) => {
 // SAUVEGARDE AUTOMATIQUE DE LA BASE
 // ============================================================
 // Exporte toutes les données importantes en JSON.
-// - Endpoint manuel : GET /admin/backup?token=ADMIN_TOKEN
+// - Endpoint manuel : GET /admin/backup (connexion admin ou en-tête Authorization)
 // - Backup auto quotidien envoyé par email (pièce jointe)
 
 // Génère un objet JSON avec toutes les tables (sauf les mots de passe en clair, déjà hashés)
@@ -5246,16 +5207,14 @@ async function sendBackupEmail(backup) {
 }
 
 // GET/POST /api/admin/prix-caps — gestion des caps de prix par commune (admin)
-app.get('/api/admin/prix-caps', async (req, res) => {
-  if (req.query.token !== ADMIN_TOKEN) return res.status(403).json({ error: 'Accès refusé' });
+app.get('/api/admin/prix-caps', adminAuth.requireApi, async (req, res) => {
   try {
     const r = await pool.query('SELECT * FROM prix_caps_commune ORDER BY code_insee, type_bien');
     res.json({ success: true, caps: r.rows });
   } catch (err) { res.json({ success: false, error: err.message }); }
 });
 
-app.post('/api/admin/prix-caps', express.json(), async (req, res) => {
-  if (req.body.token !== ADMIN_TOKEN) return res.status(403).json({ error: 'Accès refusé' });
+app.post('/api/admin/prix-caps', express.json(), adminAuth.requireApi, async (req, res) => {
   const { code_insee, type_bien, plancher, plafond } = req.body;
   if (!code_insee || !type_bien) return res.json({ success: false, error: 'code_insee et type_bien requis' });
   try {
@@ -5271,11 +5230,7 @@ app.post('/api/admin/prix-caps', express.json(), async (req, res) => {
 });
 
 // Endpoint de téléchargement manuel du backup (protégé par ADMIN_TOKEN)
-app.get('/admin/backup', async (req, res) => {
-  const token = req.query.token;
-  if (token !== ADMIN_TOKEN) {
-    return res.status(403).json({ error: 'Accès refusé' });
-  }
+app.get('/admin/backup', adminAuth.requirePage, async (req, res) => {
   try {
     const backup = await generateBackup(true); // version COMPLÈTE avec photos
     const dateStr = new Date().toISOString().split('T')[0];
@@ -5289,11 +5244,7 @@ app.get('/admin/backup', async (req, res) => {
 });
 
 // Endpoint pour déclencher manuellement un backup PAR EMAIL (protégé par ADMIN_TOKEN)
-app.get('/admin/backup/email', async (req, res) => {
-  const token = req.query.token;
-  if (token !== ADMIN_TOKEN) {
-    return res.status(403).json({ error: 'Accès refusé' });
-  }
+app.get('/admin/backup/email', adminAuth.requirePage, async (req, res) => {
   try {
     const backup = await generateBackup(false); // version LÉGÈRE sans photos (email)
     const sent = await sendBackupEmail(backup);
@@ -5337,9 +5288,7 @@ setTimeout(checkAndRunDailyBackup, 30 * 1000);
 // MAINTENANCE BASE DE DONNÉES (admin uniquement)
 // ============================================================
 
-app.get('/admin/maintenance', async (req, res) => {
-  const token = req.query.token;
-  if (!token || token !== ADMIN_TOKEN) return res.status(401).send('Non autorisé');
+app.get('/admin/maintenance', adminAuth.requirePage, async (req, res) => {
 
   try {
     // 1. Taille de chaque table
@@ -5416,7 +5365,7 @@ app.get('/admin/maintenance', async (req, res) => {
     <div class="card">
       <h2>🗑️ Nettoyage optionnel</h2>
       <p>Si tu veux supprimer les projets de plus de 6 mois (sans bien associé), clique :</p>
-      <a href="/admin/maintenance/clean-old-projects?token=${encodeURIComponent(token)}"
+      <a href="/admin/maintenance/clean-old-projects"
          style="display:inline-block;padding:10px 20px;background:#c0392b;color:white;border-radius:8px;text-decoration:none;font-weight:700"
          onclick="return confirm('Supprimer les vieux projets sans bien associé ? Action irréversible.')">
         🗑️ Supprimer projets +6 mois sans bien
@@ -5431,24 +5380,20 @@ app.get('/admin/maintenance', async (req, res) => {
   }
 });
 
-app.get('/admin/maintenance/clean-old-projects', async (req, res) => {
-  const token = req.query.token;
-  if (!token || token !== ADMIN_TOKEN) return res.status(401).send('Non autorisé');
+app.get('/admin/maintenance/clean-old-projects', adminAuth.requirePage, async (req, res) => {
   try {
     const result = await pool.query(
       'DELETE FROM projets WHERE created_at < NOW() - INTERVAL \'6 months\' AND bien_id IS NULL'
     );
     const vacuumClient = await pool.connect();
     try { await vacuumClient.query('VACUUM FULL ANALYZE projets'); } finally { vacuumClient.release(); }
-    res.send(`✅ ${result.rowCount} projet(s) supprimé(s). <a href="/admin/maintenance?token=${encodeURIComponent(token)}">← Retour</a>`);
+    res.send(`✅ ${result.rowCount} projet(s) supprimé(s). <a href="/admin/maintenance">← Retour</a>`);
   } catch (error) {
     res.status(500).send('Erreur : ' + error.message);
   }
 });
 
-app.get('/admin/maintenance/fix-toast', async (req, res) => {
-  const token = req.query.token;
-  if (!token || token !== ADMIN_TOKEN) return res.status(401).send('Non autorisé');
+app.get('/admin/maintenance/fix-toast', adminAuth.requirePage, async (req, res) => {
   try {
     // Réécriture de toutes les analyses pour marquer l'ancien TOAST comme mort
     await pool.query('UPDATE projets SET analysis = analysis');
@@ -5482,7 +5427,7 @@ app.get('/admin/maintenance/fix-toast', async (req, res) => {
         <table><thead><tr><th>Données</th><th>Index</th><th>TOAST</th><th>Total</th></tr></thead>
         <tbody><tr><td>${r.donnees}</td><td>${r.index}</td><td>${r.toast}</td><td><strong>${r.total}</strong></td></tr></tbody>
         </table>
-        <a href="/admin/maintenance?token=${encodeURIComponent(token)}">← Retour maintenance</a>
+        <a href="/admin/maintenance">← Retour maintenance</a>
       </div></body></html>
     `);
   } catch (error) {
@@ -5492,9 +5437,7 @@ app.get('/admin/maintenance/fix-toast', async (req, res) => {
 
 // Reconstruit la table projets proprement : sauvegarde → TRUNCATE → réinsertion
 // Libère le TOAST gonflé que VACUUM FULL ne peut pas nettoyer à cause du pool
-app.get('/admin/maintenance/rebuild-projets', async (req, res) => {
-  const token = req.query.token;
-  if (!token || token !== ADMIN_TOKEN) return res.status(401).send('Non autorisé');
+app.get('/admin/maintenance/rebuild-projets', adminAuth.requirePage, async (req, res) => {
   const client = await pool.connect();
   try {
     const avant = await client.query(`SELECT pg_size_pretty(pg_total_relation_size('projets')) as taille`);
@@ -5530,7 +5473,7 @@ app.get('/admin/maintenance/rebuild-projets', async (req, res) => {
       <p>${rows.rows.length} projets conservés</p>
       <p>Avant : <strong>${avant.rows[0].taille}</strong></p>
       <p>Après : <span class="big">${apres.rows[0].taille}</span></p>
-      <a href="/admin/maintenance?token=${encodeURIComponent(token)}">← Retour maintenance</a>
+      <a href="/admin/maintenance">← Retour maintenance</a>
     </div></body></html>`);
   } catch (err) {
     console.error('Erreur rebuild-projets:', err);

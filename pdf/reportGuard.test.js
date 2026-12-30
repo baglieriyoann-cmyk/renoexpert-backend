@@ -72,25 +72,85 @@ test('rejouer le contrôle ne change plus le texte', () => {
   }
 });
 
-test('signale le DPE contredit et l’écart de surface sans remplacer la saisie', () => {
-  const facts = {
-    dpe: [{ portee: 'logement', classe_energie: 'D', classe_ges: 'D', consommation_kwh_m2_an: 193, emissions_kg_co2_m2_an: 41, date_etablissement: '25/10/2021', valide_jusqu_au: '24/10/2031' }],
-    surfaces: [{ m2: 82.88, type: 'Carrez' }]
-  };
-  const out = documentCheck.addDocumentSection(sample(), facts, { surface: '81', lots: [{ m2: '81' }], documentCount: 1, now: new Date(2026, 11, 30) });
-  assert.match(out, /classe actuelle : D \(193 kWh/);
-  assert.match(out, /retient la classe E, le document indique D/);
-  assert.match(out, /aucun DPE n’a été fourni/);
-  assert.match(out, /saisie : 81 m² ; document : 82,88 m² \(Carrez\)/);
-  assert.doesNotMatch(out, /PÉRIMÉ/);
-  assert.equal(extractDPE(out).current, 'D');
-  const { analysis, previous } = documentCheck.takeDocumentSection(out);
-  assert.doesNotMatch(analysis, /Contrôle des documents/);
-  assert.equal(documentCheck.restoreDocumentSection(analysis, previous), out);
+const dpeD = { portee: 'logement', classe_energie: 'D', classe_ges: 'D', consommation_kwh_m2_an: 193, emissions_kg_co2_m2_an: 41, date_etablissement: '25/10/2021', valide_jusqu_au: '24/10/2031' };
+const carrez = { m2: 82.88, type: 'Carrez' };
+const context = { surface: '81', lots: [{ name: 'Lot 1', m2: '81' }], documentCount: 1, now: new Date(2026, 11, 30) };
+const outside = text => documentCheck.takeDocumentSection(text).analysis;
+
+test('le texte ne contredit plus le DDT, et la saisie est conservée', () => {
+  const input = sample()
+    .replace('Maison à rénover.', 'Maison à rénover, classée E. Aucun DPE n’a été fourni. Surface de 81 m².')
+    .replace('DPE estimé (aucun document fourni) : classe actuelle E.', [
+      'DPE estimé (aucun document fourni) : classe actuelle E.',
+      '- DPE : E → B après travaux pour 8 000 €',
+      'Après travaux : classe B.',
+      'Il faut faire réaliser un DPE officiel.',
+      '| DPE actuel | E |'
+    ].join('\n'));
+  const out = documentCheck.addDocumentSection(input, { dpe: [dpeD], surfaces: [carrez] }, context);
+  const text = outside(out);
+  assert.doesNotMatch(text, /aucun (?:DPE|document)|classée E|classe actuelle E|E → B|classe B|DPE officiel|\| E \|/i);
+  assert.match(text, /classe D\. La classe après rénovation n’est pas connue/);
+  assert.match(text, /Surface de 81 m²/);
+  assert.match(out, /saisie : 81 m² ; document : 82,88 m² \(Carrez\)\. Écart de 1,88 m²/);
+  assert.match(out, /avant travaux/);
+  assert.deepEqual(extractDPE(out), { current: 'D', target: null, documented: true });
+  assert.equal(documentCheck.restoreDocumentSection(text, documentCheck.takeDocumentSection(out).previous), out);
+});
+
+test('une classe conforme au document et un objectif annoncé comme tel sont conservés', () => {
+  const input = sample().replace(/DPE estimé.*$/m, 'DPE actuel : classe D. Objectif après travaux : classe B.');
+  const out = documentCheck.addDocumentSection(input, { dpe: [dpeD], surfaces: [] }, context);
+  assert.match(out, /DPE actuel : classe D\. Objectif après travaux : classe B\./);
+});
+
+test('les objectifs de travaux et la réglementation ne sont pas effacés', () => {
+  const kept = ['Travaux pour passer en classe C (isolation : 4 000 €).', 'Le passage de la classe D à la classe B suppose une PAC.',
+    'Isolation des murs pour gagner la classe C.', 'La classe E sera interdite à la location en 2034.', 'Émissions GES : classe E.'].join('\n');
+  const out = documentCheck.addDocumentSection(sample().replace(/DPE estimé.*$/m, kept), { dpe: [dpeD], surfaces: [] }, context);
+  assert.ok(out.includes(kept));
+});
+
+test('plusieurs DPE ou surfaces : rien n’est choisi d’office', () => {
+  const out = documentCheck.addDocumentSection(sample(), {
+    dpe: [dpeD, { portee: 'logement', classe_energie: 'F' }],
+    surfaces: [carrez, { m2: 79, type: 'habitable' }]
+  }, context);
+  assert.match(out, /classe relevée : D/);
+  assert.match(out, /classe relevée : F/);
+  assert.match(out, /DPE : rapprochement à confirmer/);
+  assert.equal(out.match(/à confirmer : portée non déterminée/g).length, 2);
+  assert.doesNotMatch(out, /classe actuelle|Écart de/);
+  assert.equal(extractDPE(out), null);
+});
+
+test('plusieurs lots : seules des surfaces de même portée sont comparées', () => {
+  const lots = [{ name: 'Lot A', m2: '40' }, { name: 'Lot B', m2: '41' }];
+  const out = documentCheck.addDocumentSection(sample(), {
+    dpe: [dpeD],
+    surfaces: [{ lot: 'Lot A', m2: 42, type: 'Carrez' }, carrez]
+  }, { ...context, lots });
+  assert.match(out, /\(Lot A\) — saisie : 40 m² ; document : 42 m²/);
+  assert.match(out, /82,88 m² \(Carrez\) — à confirmer : portée non déterminée/);
+  assert.doesNotMatch(out, /saisie : 81 m²/);
+  assert.match(out, /DPE : rapprochement à confirmer/);
+});
+
+test('des montants du texte non rapprochés interdisent un GO validé', () => {
+  for (const avis of ['🟢 GO — Bel emplacement.', '🟡 GO avec négociation — à discuter.', '🟢 Opération recommandée.']) {
+    const input = sample({ avis }).replace('Maison à rénover.', 'Avis : GO. La marge atteint environ 45 000 € selon nous.');
+    const { analysis, check } = guardMerchantReport(input, { prix_demande: '110000' });
+    assert.equal(check.complete, true);
+    assert.equal(check.textVerified, false);
+    assert.match(analysis, /🟡 Avis à confirmer — des montants cités/);
+    assert.doesNotMatch(analysis, /\bGO\b|🟢/);
+    assert.equal(guardMerchantReport(analysis, { prix_demande: '110000' }).analysis, analysis);
+  }
 });
 
 test('signale un relevé impossible sans bloquer', () => {
   const out = documentCheck.addDocumentSection(sample(), null, { surface: '81', documentCount: 2 });
   assert.match(out, /Documents reçus par l’analyse : 2/);
   assert.match(out, /n’a pas abouti/);
+  assert.match(out, /État documentaire : non vérifié/);
 });

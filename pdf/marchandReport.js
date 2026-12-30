@@ -169,6 +169,9 @@ function generateMarchandPDF(data, res) {
         warning: 'Opération viable sous réserve de négociation du prix',
         negative: 'Opération déconseillée en l’état'
       });
+      // Sécurité : jamais d'avis favorable sur la couverture si les chiffres ne sont pas vérifiés
+      const finance = ctx.data.finance;
+      if (v && v.kind !== 'negative' && finance && !(finance.complete && finance.textVerified)) Object.assign(v, { label: 'Avis à confirmer', kind: 'warning' });
       if (v && /^Avis à confirmer/i.test(v.label)) Object.assign(v, { caption: 'Chiffres à vérifier avant toute décision', coverPrefix: '' });
       return v ? { ...v, section: s } : null;
     },
