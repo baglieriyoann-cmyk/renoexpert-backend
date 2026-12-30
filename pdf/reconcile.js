@@ -9,6 +9,9 @@ const ABSENCE_DOCUMENT = /aucun document(?:\s+n[’']a été)?\s+(?:fourni|trans
 const ABSENCE_MESURAGE = /aucun(?:e)?\s+(?:mesurage|certificat (?:loi )?Carrez|attestation de surface)[^.\n)]{0,40}(?:fourni|transmis|joint|communiqué|disponible)/i;
 const ORDER_DPE = /(?:faire réaliser|réaliser|commander|faire établir|obtenir)[^.]{0,30}\bDPE\b/i;
 const AFTER_WORKS = /apr[eè]s\s+(?:les\s+|la\s+)?(?:travaux|rénovation)|post[- ](?:travaux|rénovation)/i;
+const OTHER_DPE = /DPE\s+(?:collectif|global|d[’']immeuble|de l[’']immeuble|post[- ]?travaux|après travaux)/i;
+const CLASS_AFTER_WORKS = /(?:classe|DPE)\s*:?\s*[A-G](?![\wÀ-ÿ'’])[^.;]{0,30}(?:apr[eè]s\s+(?:les\s+|la\s+)?(?:travaux|rénovation)|post[- ](?:travaux|rénovation))|(?:apr[eè]s\s+(?:les\s+|la\s+)?(?:travaux|rénovation)|post[- ](?:travaux|rénovation))[^.;]{0,30}(?:classe|DPE)\s*:?\s*[A-G](?![\wÀ-ÿ'’])/i;
+const ALREADY_CAUTIOUS = /non vérifié|pas connue|inconnue|à calculer|objectif/i;
 // Classe annoncée comme un objectif : ce n'est pas une affirmation sur le bien
 const GOALS = [
   /(?:[Oo]bjectif|[Cc]ible|[Vv]is(?:é|ée|er)|[Aa]tteindre|[Ee]spér|[Ss]ouhait)[^.,;→]{0,30}?(?:[Cc]lasse|DPE)\s*:?\s*[A-G](?![\wÀ-ÿ])/g,
@@ -33,7 +36,7 @@ const RETAINED_SURFACE = /surface(?:\s+(?:habitable|Carrez|totale))?\s+retenue\s
 const UNPROVEN = 'objectif non vérifié';
 
 // Une classe meilleure que celle du document n'est qu'un objectif tant qu'aucun calcul ne la prouve
-function labelGoals(sentence, current) {
+function labelGoals(sentence, current, inTable) {
   if (!/\bDPE\b|[ée]nerg|[ée]tiquette|class|rénov/i.test(sentence) || /interdi|loi |réglement|location/i.test(sentence) || sentence.includes(UNPROVEN)) return sentence;
   const better = letter => letter < current;
   let text = sentence.replace(/DPE(?:\s+après\s+travaux)?\s+amélioré/gi, 'DPE après travaux à calculer');
@@ -43,8 +46,9 @@ function labelGoals(sentence, current) {
   const target = /((?:[Cc]lasses?|DPE)\s*:?\s*|(?:vers|en)\s+(?:(?:la\s+)?classe\s+)?)([A-C])((?:\s+ou\s+[A-C])?)(?![\wÀ-ÿ'’])/;
   const m = text.match(target);
   if (!m || !better(m[2])) return text;
-  if (/lève|garanti|assure|sécurise|valoris|permettra|passera|sera (?:classé|en)/i.test(text) && !/€|\|/.test(text)) {
-    return `Le passage en classe ${m[2]} reste un ${UNPROVEN} : aucun calcul ne porte sur le programme de travaux chiffré.`;
+  // Dans un tableau, on ne remplace jamais le contenu d’une case : on le qualifie seulement
+  if (!inTable && /lève|garanti|assure|sécurise|valoris|permettra|passera|sera (?:classé|en)/i.test(text) && !/€|\|/.test(text)) {
+    return `Le passage en classe ${m[2]} reste un ${UNPROVEN} : aucun calcul de DPE ne porte sur les travaux chiffrés.`;
   }
   // Déjà présentée comme un but : rien à ajouter
   if (/objectif|cible|vis(?:é|ée|er)(?![\wÀ-ÿ])|atteindre|pour (?:passer|gagner)|passer en|gagner|passage|suppose|souhait|espér/i.test(text)) return text;
@@ -85,9 +89,11 @@ function replacement(sentence, state) {
   const claims = hasDpe ? claimedClasses(GOALS.reduce((text, re) => text.replace(re, (found, kept) => (typeof kept === 'string' ? kept : '')), sentence)) : [];
   const allowed = state.confirmed ? [state.confirmed] : state.classes;
 
+  if (hasDpe && OTHER_DPE.test(sentence) && !claims.length) return null;
   if (hasDpe && (ABSENCE_DPE.test(sentence) || ABSENCE_DOCUMENT.test(sentence) || ORDER_DPE.test(sentence) && !/apr[eè]s|nouveau/i.test(sentence))) return known;
   if (claims.some(c => !allowed.includes(c))) return known;
-  if (claims.length && AFTER_WORKS.test(sentence)) return known;
+  // Une phrase qui dit déjà que la classe après travaux est inconnue reste telle quelle
+  if (claims.length && CLASS_AFTER_WORKS.test(sentence) && !ALREADY_CAUTIOUS.test(sentence)) return known;
   if (state.buildingOnly && ABSENCE_DOCUMENT.test(sentence)) return 'Seul un DPE d’immeuble figure dans les documents (voir « Contrôle des documents »).';
   if (state.surfaces && ABSENCE_MESURAGE.test(sentence)) return 'Surface mesurée : voir « Contrôle des documents ».';
   return null;
@@ -116,8 +122,8 @@ function fixLine(line, state, seen = new Set()) {
     changed = true;
     const text = next + (/€/.test(sentence) ? ' Le chiffrage énergétique associé est à revoir.' : '');
     // Une même mise au point n'est écrite qu'une fois dans le rapport
-    if (seen.has(text) && !heading) continue;
-    seen.add(text);
+    if (seen.has(next) && !heading) continue;
+    seen.add(next);
     sentences.push(text);
   }
   if (!changed) return line;
@@ -133,7 +139,7 @@ function reconcileWithDocuments(analysis, section) {
     let next = line;
     if (state.confirmed && !/^\s*#/.test(next)) {
       next = next.includes('|')
-        ? next.split('|').map(cell => labelGoals(cell, state.confirmed)).join('|')
+        ? next.split('|').map(cell => labelGoals(cell, state.confirmed, true)).join('|')
         : next.split(/(?<=[.!?;])\s+/).map(sentence => labelGoals(sentence, state.confirmed)).join(' ');
     }
     if (state.gap) {

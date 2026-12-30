@@ -35,7 +35,7 @@ function alignMentions(lines, index, label) {
     : line.replace(/(?<!NO )(?<![\wÀ-ÿ])GO(?![\wÀ-ÿ])(\s+(?:avec|AVEC|Avec)\s+(?:n[ée]gociation|N[ÉE]GOCIATION|N[ée]gociation))?/g, (found, conditional, offset, text) => {
       if (conditional && label === 'GO avec négociation') return found;
       // En début de titre ou de ligne, le libellé garde sa majuscule
-      return /^[\s#>*_\-]*$/.test(text.slice(0, offset)) ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+      return /^[^A-Za-zÀ-ÿ0-9]*$/.test(text.slice(0, offset)) ? label.charAt(0).toUpperCase() + label.slice(1) : label;
     }));
 }
 

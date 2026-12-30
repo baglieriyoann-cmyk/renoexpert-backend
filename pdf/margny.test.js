@@ -97,3 +97,22 @@ test('coût par lot en matériaux seuls et réserves jointes à l’avis, sans d
   assert.strictEqual(once.match(/### Réserves avant décision/g).length, 1);
   assert.match(once, /Réparation gaz non chiffrée/);
 });
+
+test('colonne « Total coûts », calendrier et rappels DPE : contrôle complet, textes intacts', () => {
+  const auto = require('./fixtures/autoRenovation');
+  const facts = { dpe: documents.dpe, surfaces: [] };
+  const { analysis, check } = guardMerchantReport(addDocumentSection(auto.report, facts, { surface: '81', documentCount: 1 }), auto.input);
+  assert.strictEqual(check.complete, true, check.reason);
+  assert.strictEqual(check.textVerified, true);
+  assert.match(analysis, /\| DPE post-travaux pour valoriser la classe C[^|]*\| Mois 7-8 \|/);
+  assert.match(analysis, /La classe actuelle est D \(193 kWh\/m²\/an\)\. La classe après travaux est un objectif non vérifié\./);
+  assert.match(analysis, /absence de DPE collectif\. Des charges/);
+  assert.doesNotMatch(analysis, /DPE avant travaux \(document joint\)|Au-delà de 115 000|pas viable/);
+  assert.match(analysis, /### 🟡 GO avec négociation/i);
+  assert.doesNotMatch(analysis, /### (?:🟡 )?avis/);
+});
+
+test('un verdict non vérifié garde sa majuscule dans un titre avec pastille', () => {
+  const { analysis } = guardMerchantReport('## Synthèse\nTexte.\n\n## Recommandation finale\n🟡 GO — oui.\n\n### 🟡 GO AVEC NÉGOCIATION\n');
+  assert.match(analysis, /### 🟡 Avis à confirmer/);
+});

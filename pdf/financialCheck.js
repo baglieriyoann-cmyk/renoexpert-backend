@@ -140,7 +140,7 @@ function findScenarioTable(lines, section) {
     const cols = {
       scenario: findColumn(/^scenario$/),
       purchase: findColumn(/^prix d.?achat(?: propose)?$|^prix achat$/),
-      total: findColumn(/cout total|investissement total/),
+      total: findColumn(/cout total|total (?:des )?couts?|investissement total|cout de revient/),
       gross: findColumn(/marge brute(?: resultante)?/),
       rate: findColumn(/rentabilite|taux de rentabilite/)
     };
@@ -356,7 +356,7 @@ function alignSentences(lines, protectedIndexes, facts) {
       const pool = scenario.length === 1 && scenario[0].purchase !== facts.purchase
         ? { money: [scenario[0].purchase, scenario[0].cost, scenario[0].margin, facts.revenue], rates: [scenario[0].rate] }
         : { money: [facts.cost, facts.margin, facts.revenue, facts.purchase, ...facts.amounts], rates: [facts.rate, ...facts.percents] };
-      if (CONDITIONAL.test(sentence) || /main[- ]d.{0,2}(?:oe|œ)uvre|revente (?:à|de) /i.test(sentence)) {
+      if (CONDITIONAL.test(sentence) || /[ée]conomique|main[- ]d.{0,2}(?:oe|œ)uvre|revente (?:à|de) /i.test(sentence)) {
         pool.money.push(...facts.references.money);
         pool.rates.push(...facts.references.rates);
       }
@@ -370,7 +370,7 @@ function alignSentences(lines, protectedIndexes, facts) {
       // Annonce plus favorable que le calcul : corrigée, mais l’avis reste à confirmer
       if (flattering && !kept.includes(FLATTERING_NOTE)) kept.push(FLATTERING_NOTE);
     }
-    return changed ? prefix + kept.join(' ') : line;
+    return changed ? prefix + kept.join(' ').replace(/; (Avec|Marge) /g, (m, word) => '; ' + word.toLowerCase() + ' ') : line;
   });
   return { lines: output, verified };
 }
@@ -548,7 +548,7 @@ function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vi
   ].filter(t => t.purchase > 0);
 
   const protectedIndexes = new Set();
-  for (let i = financial.start; i < financial.end; i++) if (!/^\s*(?:[-*+•]\s+)?(?:\*\*)?(?:Fourchette|Financement|Honoraires et|Travaux\s*:)/i.test(lines[i])) protectedIndexes.add(i);
+  for (let i = financial.start; i < financial.end; i++) if (/^\s*(?:\||#|(?:[-*+•]|\d+[.)])\s)/.test(lines[i]) && !/^\s*(?:[-*+•]\s+)?(?:\*\*)?(?:Fourchette|Financement|Honoraires et|Travaux\s*:)/i.test(lines[i])) protectedIndexes.add(i);
   edits.forEach((_, i) => protectedIndexes.add(i));
   protectedIndexes.add(scenarioTable.headerIndex);
   protectedIndexes.add(scenarioTable.separatorIndex);
