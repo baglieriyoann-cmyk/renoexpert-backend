@@ -340,7 +340,7 @@ function alignSentences(lines, protectedIndexes, facts) {
     let changed = false;
     const kept = [];
     for (const sentence of line.slice(prefix.length).split(SENTENCES)) {
-      if (economic && economic.margin > 0 && /main[- ]d.{0,2}(?:oe|œ)uvre/i.test(sentence) &&
+      if (economic && economic.margin > 0 && /main[- ]d.{0,2}(?:oe|œ)uvre|sans cette [ée]conomie/i.test(sentence) &&
           /(?:pas|non|plus|peu)\s+(?:\S+\s+)?rentable|à perte|déficitaire|marge (?:serait )?négative|ne serait (?:pas|plus) viable/i.test(sentence)) {
         kept.push(`Avec la main-d’œuvre théorique (${money(economic.labour)}) valorisée, la marge resterait positive : ${money(economic.margin)} (${percent(economic.rate)} des coûts) ; la rentabilité affichée est une rentabilité de trésorerie.`);
         changed = true;

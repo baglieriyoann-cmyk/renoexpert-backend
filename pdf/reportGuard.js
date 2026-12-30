@@ -8,6 +8,7 @@
 
 const { recalculateMerchantFinancials } = require('./financialCheck');
 const { insertSection, removeSection } = require('./sections');
+const { flagExpired } = require('./expiry');
 
 const WARNING_TITLE = 'Chiffres à vérifier';
 const NEGOTIATION_RE = /n[ée]gociation\s+(?:\S+\s+)?(?:obligatoire|indispensable|imp[ée]rative|n[ée]cessaire)/i;
@@ -120,10 +121,11 @@ function labelLotCosts(analysis, works) {
 }
 
 // Un calcul juste ne prouve pas ses hypothèses : ce qui reste à confirmer accompagne l'avis
-function addReserves(analysis, check) {
+function addReserves(analysis, check, sanitationExpiredOn) {
   const has = re => check.costLabels.some(label => re.test(label));
   const list = [`- Revente de ${euros(check.revenue)} : estimation à étayer par des ventes comparables récentes.`,
     '- Coûts : montants estimés, à confirmer par des devis et une offre de financement.'];
+  if (sanitationExpiredOn) list.push(`- Assainissement : validité du contrôle dépassée depuis le ${sanitationExpiredOn}, à renouveler ou à faire confirmer.`);
   if (/aucun poste « gaz »/.test(analysis)) list.push('- Réparation gaz non chiffrée : elle n’est pas déduite de la marge.');
   if (!has(/imp[ôo]t|\bTVA\b|fiscal/i)) list.push('- Fiscalité (TVA sur marge, impôt sur les bénéfices) non comprise : la marge affichée est avant impôt.');
   if (!has(/copropri|fonci|assurance|d[ée]tention|charges/i)) list.push('- Charges de détention (copropriété, taxe foncière, assurance, énergie) non comprises.');
@@ -137,12 +139,15 @@ function addReserves(analysis, check) {
   return lines.join('\n');
 }
 
-function guardMerchantReport(markdown, { prix_demande, prix_revente_vise } = {}) {
-  const source = removeReserves(removeSection(markdown, WARNING_TITLE));
+function guardMerchantReport(markdown, { prix_demande, prix_revente_vise, now } = {}) {
+  // Lignes réduites à une puce vide : elles s’imprimeraient comme un tiret isolé
+  const cleaned = String(markdown == null ? '' : markdown).split('\n').filter(l => !/^\s*[-*+•]\s*$/.test(l)).join('\n');
+  const dated = flagExpired(removeReserves(removeSection(cleaned, WARNING_TITLE)), now);
+  const source = dated.analysis;
   const check = recalculateMerchantFinancials(source, { prix_demande, prix_revente_vise });
   let analysis = applyVerdict(check.analysis, check, prix_demande);
 
-  if (check.complete) analysis = addReserves(labelLotCosts(analysis, check.works), check);
+  if (check.complete) analysis = addReserves(labelLotCosts(analysis, check.works), check, dated.sanitationExpiredOn);
 
   let warning = null;
   if (!check.complete) {

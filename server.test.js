@@ -182,7 +182,8 @@ test('analyse, affinement et PDF restent cohérents', async () => {
   // Sans nouveau document : le contrôle est conservé à l'identique
   const section = text => text.split('## Contrôle des documents')[1].split('\n## ')[0];
   const kept = await refine(first.analysis, false);
-  assert.equal(section(kept.analysis), section(first.analysis));
+  assert.match(section(kept.analysis), /les documents n’ont pas été relus/);
+  assert.equal(section(kept.analysis).replace(/- Contrôle repris de l’analyse précédente[^\n]*\n/, ''), section(first.analysis));
 
   // Nouveau document, relevé en échec puis vide : l'ancien relevé n'est pas repris
   for (const facts of [new Error('panne'), { dpe: [], surfaces: [] }]) {

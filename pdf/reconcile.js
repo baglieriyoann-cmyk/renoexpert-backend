@@ -55,6 +55,21 @@ function labelGoals(sentence, current, inTable) {
   return text.replace(target, found => `${found} (${UNPROVEN})`);
 }
 
+// La puce et le libellé en gras restent en place quand la phrase est réécrite
+function labelLine(line, current) {
+  const prefix = line.match(/^\s*(?:#{1,6}\s+|(?:[-*+•]|\d+[.)])\s+)?(?:\*\*(?![^*]*(?:[Cc]lasse\s+[A-G]|→))[^*]+\*\*\s*:\s*)?/)[0];
+  let rewritten = false;
+  const sentences = [];
+  for (const sentence of line.slice(prefix.length).split(/(?<=[.!?;])\s+/)) {
+    const next = labelGoals(sentence, current);
+    // La même réserve n'est pas répétée juste après la phrase de remplacement
+    if (rewritten && /^\**Toute classe après travaux\b.*non vérifié/.test(next)) continue;
+    rewritten = rewritten || next.startsWith('Le passage en classe ');
+    sentences.push(next);
+  }
+  return prefix.replace(/DPE amélioré(?![\wÀ-ÿ])/, 'DPE après travaux à calculer') + sentences.join(' ');
+}
+
 function readSection(section) {
   const lines = String(section || '').split('\n');
   const individual = lines.filter(l => /DPE relevé dans le document joint/.test(l));
@@ -140,7 +155,7 @@ function reconcileWithDocuments(analysis, section) {
     if (state.confirmed && !/^\s*#/.test(next)) {
       next = next.includes('|')
         ? next.split('|').map(cell => labelGoals(cell, state.confirmed, true)).join('|')
-        : next.split(/(?<=[.!?;])\s+/).map(sentence => labelGoals(sentence, state.confirmed)).join(' ');
+        : labelLine(next, state.confirmed);
     }
     if (state.gap) {
       const [, typed, measured] = state.gap;

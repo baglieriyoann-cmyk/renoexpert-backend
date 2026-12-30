@@ -3203,8 +3203,13 @@ async function buildFilesContentBlocks(photos = [], extraDocs = [], photoComment
   return content;
 }
 
+// Sans elle, le modèle présente comme valables des contrôles échus
+function dateDuJour() {
+  return `Date du jour : ${new Date().toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })}. Un document ou un contrôle dont la fin de validité est antérieure à cette date est échu : ne le présente jamais comme encore valable.`;
+}
+
 async function analyzeWithClaude(prompt, photos, additionalContext = '', extraDocs = [], photoComments = [], docLabels = []) {
-  const content = [];
+  const content = [{ type: 'text', text: dateDuJour() }];
   if (additionalContext) content.push({ type: 'text', text: additionalContext });
   content.push(...await buildFilesContentBlocks(photos, extraDocs, photoComments, docLabels));
   content.push({ type: 'text', text: prompt });
@@ -3360,7 +3365,9 @@ ${p}
 
 // Helper : analyse Claude pour l'affinement — texte seul, ou avec de nouvelles photos/documents ajoutés par l'utilisateur
 async function refineWithClaude(systemPrompt, previousAnalysis, instructions, context, newPhotos = [], newDocs = [], photoComments = [], docLabels = []) {
-  const userPrompt = `${context || ''}Voici l'analyse précédente que tu avais produite :
+  const userPrompt = `${dateDuJour()}
+
+${context || ''}Voici l'analyse précédente que tu avais produite :
 
 ═══════════════════════════════════════════════════════════
 ${previousAnalysis}

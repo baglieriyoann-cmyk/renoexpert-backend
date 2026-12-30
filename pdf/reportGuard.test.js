@@ -95,7 +95,9 @@ test('le texte ne contredit plus le DDT, et la saisie est conservée', () => {
   assert.match(out, /saisie : 81 m² ; document : 82,88 m² \(Carrez\)\. Écart de 1,88 m²/);
   assert.match(out, /avant travaux/);
   assert.deepEqual(extractDPE(out), { current: 'D', target: null, documented: true });
-  assert.equal(documentCheck.restoreDocumentSection(text, documentCheck.takeDocumentSection(out).previous), out);
+  const restored = documentCheck.restoreDocumentSection(text, documentCheck.takeDocumentSection(out).previous);
+  // Seul ajout : l’avertissement que les documents n’ont pas été relus
+  assert.equal(restored.replace(/- Contrôle repris de l’analyse précédente[^\n]*\n/, ''), out);
 });
 
 test('une classe conforme au document et un objectif annoncé comme tel sont conservés', () => {

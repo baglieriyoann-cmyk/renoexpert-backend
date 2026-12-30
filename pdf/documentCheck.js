@@ -152,6 +152,7 @@ function costingLines(analysis, lines) {
   return out;
 }
 
+const REUSED = '- Contrôle repris de l’analyse précédente : les documents n’ont pas été relus lors de cet affinement. Relancez une analyse complète pour les relire.';
 const UNVERIFIED = '- **État documentaire : non vérifié.** Vérifiez le DPE et la surface directement sur les pièces.';
 
 // Ne rapproche que des surfaces de même portée
@@ -236,7 +237,10 @@ function takeDocumentSection(markdown) {
 
 function restoreDocumentSection(markdown, previous) {
   const analysis = removeSection(markdown, SECTION_TITLE);
-  return previous ? placeSection(analysis, previous.split('\n')) : analysis;
+  if (!previous) return analysis;
+  const lines = previous.split('\n');
+  if (!lines.includes(REUSED)) lines.unshift(REUSED);
+  return placeSection(analysis, lines);
 }
 
 module.exports = {
