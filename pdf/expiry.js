@@ -25,7 +25,8 @@ function flagExpired(markdown, now = new Date()) {
   }
   const out = lines.map(line => {
     const date = expiredDates(line, now)[0];
-    let next = date ? line.replace(STILL_VALID, `validité dépassée depuis le ${date}, à faire confirmer`) : line;
+    let next = line.replace(/\s*\((?:à la )?date du jour\s*:?\s*\d{2}\/\d{2}\/\d{4}\)/gi, '');
+    next = date ? line.replace(STILL_VALID, `validité dépassée depuis le ${date}, à faire confirmer`) : next;
     // Un contrôle échu n'est plus un argument de vente
     if (sanitation && SALES.test(next)) {
       next = next.replace(/assainissement(?:\s+collectif)?\s+conforme(?=\s*(?:[,.;)]|$))/gi, 'contrôle d’assainissement à renouveler');

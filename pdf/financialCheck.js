@@ -307,7 +307,8 @@ function estimateWorks(lines) {
       if (column < 0 || !/poste/.test(names[0])) continue;
       for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
         const row = splitPipeRow(lines[i]);
-        if (!row || /total/.test(normalize(row.cells[0]))) continue;
+        // Seule une ligne qui commence par « Total » en est une (« … (82 m² total) » est un poste)
+        if (!row || /^(?:sous[- ]?total|total)\b/.test(normalize(row.cells[0]))) continue;
         const v = parseLineMoney(row.cells[column] || '');
         if (v) { sum += v.amount; found = true; }
       }

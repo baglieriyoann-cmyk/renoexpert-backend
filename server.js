@@ -3205,7 +3205,7 @@ async function buildFilesContentBlocks(photos = [], extraDocs = [], photoComment
 
 // Sans elle, le modèle présente comme valables des contrôles échus
 function dateDuJour() {
-  return `Date du jour : ${new Date().toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })}. Un document ou un contrôle dont la fin de validité est antérieure à cette date est échu : ne le présente jamais comme encore valable.`;
+  return `Date du jour : ${new Date().toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })}. Un document ou un contrôle dont la fin de validité est antérieure à cette date est échu : ne le présente jamais comme encore valable. Cette date sert à ton raisonnement : n’écris pas « date du jour » dans le rapport.`;
 }
 
 async function analyzeWithClaude(prompt, photos, additionalContext = '', extraDocs = [], photoComments = [], docLabels = []) {

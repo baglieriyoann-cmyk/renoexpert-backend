@@ -54,3 +54,21 @@ test('rapport complet : puce vide retirée, échéance signalée, « sans cette 
   assert.match(analysis, /Assainissement : validité du contrôle dépassée depuis le 26\/10\/2026/);
   assert.equal(guardMerchantReport(analysis, { ...input, now }).analysis, analysis);
 });
+
+test('la mention de la date du jour ne reste pas dans le rapport', () => {
+  assert.equal(flagExpired('Contrôle échu depuis le 26/10/2026 (date du jour : 30/12/2026). Suite.', now).analysis,
+    'Contrôle échu depuis le 26/10/2026. Suite.');
+});
+
+test('un poste dont le libellé contient « total » reste compté dans les travaux', () => {
+  const { report, input } = require('./fixtures/margny');
+  // Sans totaux écrits en clair : les travaux s’additionnent depuis le tableau
+  const base = (typeof report === 'function' ? report() : report).replace(/^- \*\*(?:Matériaux|Main d.œuvre|Budget) total.*$/gm, '');
+  const expected = guardMerchantReport(base, { ...input, now }).check.works;
+  const row = base.split('\n').find(l => l.startsWith('| Peintures et sols |'));
+  assert.ok(row, 'poste sols absent du jeu d’essai');
+  const renamed = row.replace(/^(\|[^|]*?)\s*\|/, '$1 (82 m² total) |');
+  const { check } = guardMerchantReport(base.replace(row, renamed), { ...input, now });
+  assert.equal(check.works.materialsEstimate, expected.materialsEstimate);
+  assert.equal(check.works.labourTheoretical, expected.labourTheoretical);
+});

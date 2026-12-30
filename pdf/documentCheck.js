@@ -131,7 +131,7 @@ function workRows(analysis) {
     if (!/^\s*\|\s*\**Poste\b.*Mat[ée]riaux/i.test(lines[i])) continue;
     for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
       const label = lines[i].split('|').map(c => c.trim()).filter(Boolean)[0] || '';
-      if (!/total/i.test(label)) rows.push(label);
+      if (!/^[*_\s]*(?:sous[- ]?total|total)(?![\wÀ-ÿ])/i.test(label)) rows.push(label);
     }
   }
   return rows;
