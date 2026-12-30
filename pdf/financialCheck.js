@@ -357,7 +357,13 @@ function alignSentences(lines, protectedIndexes, facts) {
         continue;
       }
       const amounts = moneyValues(sentence);
-      const rates = percentValues(sentence);
+      let rates = percentValues(sentence);
+      if (economic && rates.length === 1 && /[ée]conomique/i.test(sentence) && amounts.some(v => Math.abs(v - economic.margin) < 0.5) &&
+          Math.abs(rates[0] - economic.rate) > 0.55) {
+        sentence = sentence.replace(/[−-]?\d+(?:[,.]\d+)?\s*%/, percent(economic.rate));
+        rates = percentValues(sentence);
+        changed = true;
+      }
       const result = /\bmarge\b|rentabilit[ée]|b[ée]n[ée]fice|plus[- ]value nette/i.test(sentence);
       const cost = /co[uû]t\s+(?:total|de l['’]op[ée]ration)/i.test(sentence);
       if ((!result && !cost) || (!amounts.length && !rates.length)) { kept.push(sentence); continue; }
@@ -371,12 +377,18 @@ function alignSentences(lines, protectedIndexes, facts) {
         pool.rates.push(...facts.references.rates);
       }
       if (amounts.every(v => near(pool.money, v, 0.5)) && rates.every(v => near(pool.rates, v, 0.55))) { kept.push(sentence); continue; }
-      if (CONDITIONAL.test(sentence)) { verified = false; kept.push(sentence); continue; }
+      // « (si l’on valorise la main-d’œuvre) » ne rend pas hypothétique le montant annoncé
+      if (CONDITIONAL.test(sentence.replace(/\([^)]*\)/g, ''))) { verified = false; kept.push(sentence); continue; }
       changed = true;
       const unknownAmounts = amounts.filter(v => !near(pool.money, v, 0.5));
       const flattering = rates.some(v => v > facts.rate + 0.55) || unknownAmounts.some(v => (result ? v > facts.margin : v < facts.cost));
-      if (!summarized) kept.push(summary);
-      summarized = true;
+      if (economic && scenario.length !== 1 && /[ée]conomique|main[- ]d.{0,2}(?:oe|œ)uvre/i.test(sentence)) {
+        const both = `Marge brute au prix demandé : ${money(facts.margin)} en trésorerie, ${money(economic.margin)} (${percent(economic.rate)} des coûts) en comptant la main-d’œuvre théorique.`;
+        if (!kept.includes(both)) kept.push(both);
+      } else {
+        if (!summarized) kept.push(summary);
+        summarized = true;
+      }
       // Annonce plus favorable que le calcul : corrigée, mais l’avis reste à confirmer
       if (flattering && !kept.includes(FLATTERING_NOTE)) kept.push(FLATTERING_NOTE);
     }
@@ -400,6 +412,24 @@ function removeBlock(markdown) {
 function incomplete(original, reason) {
   return { analysis: original, complete: false, reason };
 }
+
+// Intérêts (remboursement en fin de prêt) d’après la ligne « Financement » du rapport
+function statedInterest(lines) {
+  for (let index = 0; index < lines.length; index++) {
+    if (lines[index].includes('|') || !/financement/i.test(lines[index])) continue;
+    const text = lines[index].replace(/[*_~≈]/g, '');
+    const months = text.match(/(\d{1,2})\s*mois/i);
+    const rate = text.match(/(\d+(?:[,.]\d+)?)\s*%/);
+    const amount = text.match(/emprunt[^€\d]{0,30}(\d[\d\s]*)€/i);
+    if (!months || !rate || !amount) continue;
+    const borrowed = Number(amount[1].replace(/\s/g, ''));
+    const interest = Math.round(borrowed * Number(rate[1].replace(',', '.')) / 100 * Number(months[1]) / 12);
+    if (interest > 0) return { index, interest };
+  }
+  return null;
+}
+
+const amountPattern = value => new RegExp('(?<![\\d,.])' + String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, '\\s?') + '\\s?€', 'g');
 
 function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vise } = {}) {
   const original = removeBlock(String(markdown == null ? '' : markdown));
@@ -467,6 +497,14 @@ function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vi
     if (!parsed || parsed.amount < 0) return incomplete(original, 'Montant de revenu absent, négatif ou ambigu.');
     parsedRevenues.push({ ...item, amount: parsed.amount });
   }
+  let finance = null;
+  const interest = statedInterest(lines);
+  const financeItem = parsedCosts.find(item => /frais financiers|interets/.test(normalize(item.label)));
+  // Seul un montant nettement inférieur est relevé : un montant supérieur peut inclure des frais
+  if (interest && financeItem && financeItem.amount < interest.interest * 0.9) {
+    finance = { item: financeItem, before: financeItem.amount, after: interest.interest, line: interest.index };
+    financeItem.amount = interest.interest;
+  }
   const totalRevenue = parsedRevenues.reduce((sum, item) => sum + item.amount, 0);
   const totalCost = parsedCosts.reduce((sum, item) => sum + item.amount, 0);
   if (!(totalCost > 0) || !(totalRevenue > 0)) return incomplete(original, 'Coût total ou revenu total nul.');
@@ -490,6 +528,7 @@ function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vi
   const scenarioResults = [];
   const putLine = (index, item, value) => edits.set(index, item.replace(money(value)));
   putLine(costTotals[0].index, costTotals[0], totalCost);
+  if (finance) putLine(finance.item.index, finance.item, finance.after);
   if (revenueTotals.length) putLine(revenueTotals[0].index, revenueTotals[0], totalRevenue);
   putLine(grossRows[0].index, grossRows[0], grossMargin);
   edits.set(rateRows[0].index, rateRows[0].replace(percent(baseRate)));
@@ -516,6 +555,10 @@ function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vi
         cells[column] = ' ' + wrapLike(cells[column].trim(), money(scenarioPurchase * variableFees[0].rate / 100)) + ' ';
       } else {
         const value = parseLineMoney(cells[column]);
+        if (value && finance && Math.abs(value.amount - finance.before) < 1) {
+          cells[column] = ' ' + wrapLike(cells[column].trim(), money(finance.after)) + ' ';
+          continue;
+        }
         if (!value || !parsedCosts.some(item => Math.abs(item.amount - value.amount) < 1)) return incomplete(original, 'Colonne de scénario non recalculable.');
       }
     }
@@ -578,6 +621,14 @@ function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vi
       const prefix = source[i].match(LINE_PREFIX)[0];
       source[i] = `${prefix}Honoraires et commercialisation : hypothèse forfaitaire (${amounts}), montant fixe non calculé en pourcentage, à confirmer.`;
     }
+  }
+
+  if (finance) {
+    for (let i = 0; i < source.length; i++) {
+      if (source[i].includes('|') || edits.has(i) || !/financi|financement/i.test(source[i])) continue;
+      source[i] = source[i].replace(amountPattern(finance.before), money(finance.after));
+    }
+    source[finance.line] += ` Intérêts recalculés sur ces hypothèses (remboursement en fin de prêt) : ${money(finance.after)}.`;
   }
 
   const narrative = updateNarrative(source, protectedIndexes, { cost: totalCost, margin: grossMargin, rate: baseRate }, scenarioResults);

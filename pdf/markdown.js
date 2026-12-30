@@ -111,8 +111,16 @@ function isTableLine(line, next) {
   return !!(next && RE_TABLE_SEP.test(next.trim()));
 }
 
+// La police du PDF n’a ni les chiffres cerclés ni les caractères invisibles : ils sortaient en carrés
+const printable = text => text
+  .replace(/[\u2460-\u2473]/g, c => String(c.charCodeAt(0) - 0x245f))
+  .replace(/[\u2776-\u277f]/g, c => String(c.charCodeAt(0) - 0x2775))
+  .replace(/[\u2780-\u2789]/g, c => String(c.charCodeAt(0) - 0x277f))
+  .replace(/[\u2790-\u2793]|[\u278a-\u278f]/g, c => String(c.charCodeAt(0) - 0x2789))
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2060\ufeff\ufffd\ue000-\uf8ff]/g, '');
+
 function parse(markdown) {
-  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  const lines = printable(String(markdown || '')).replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let para = [];
 

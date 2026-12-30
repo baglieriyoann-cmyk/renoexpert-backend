@@ -211,7 +211,7 @@ function documentLines(facts, context) {
   (facts.diagnostics || []).filter(d => d && DOMAINS[d.domaine] && d.constat).forEach(d => lines.push(diagnosticLine(d)));
   const compared = surfaceLines(surfaces, { ...context, lotCount });
   if (compared.some(l => l.includes('Surface à confirmer'))) {
-    compared.push('- Les calculs au m² utilisent la surface saisie. L’inclusion d’une véranda ou d’une annexe dans la surface Carrez n’est pas établie : à confirmer avec les documents de copropriété.');
+    compared.push('- La surface saisie est la référence des calculs au m². L’inclusion d’une véranda ou d’une annexe dans la surface Carrez n’est pas établie : à confirmer avec les documents de copropriété.');
   }
   return lines.concat(compared);
 }

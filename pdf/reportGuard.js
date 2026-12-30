@@ -129,6 +129,10 @@ function addReserves(analysis, check, sanitationExpiredOn) {
   if (/aucun poste « gaz »/.test(analysis)) list.push('- Réparation gaz non chiffrée : elle n’est pas déduite de la marge.');
   if (!has(/imp[ôo]t|\bTVA\b|fiscal/i)) list.push('- Fiscalité (TVA sur marge, impôt sur les bénéfices) non comprise : la marge affichée est avant impôt.');
   if (!has(/copropri|fonci|assurance|d[ée]tention|charges/i)) list.push('- Charges de détention (copropriété, taxe foncière, assurance, énergie) non comprises.');
+  const gap = analysis.match(/saisie : ([\d,]+) m² ; document : ([\d,]+) m²/);
+  if (gap && new RegExp('(?:\\bsur|×)\\s*' + gap[2] + '\\s*m²|' + gap[2] + '\\s*m²[^.\\n=]{0,20}(?:×|=\\s*~?\\s*\\d)', 'i').test(analysis)) {
+    list.push(`- Surface : un calcul du rapport utilise ${gap[2]} m² (document) au lieu des ${gap[1]} m² saisis : à trancher avant de retenir le prix de revente.`);
+  }
   const lines = analysis.split('\n');
   const start = lines.findIndex(l => /^#{1,2}\s.*(recommandation|conclusion|avis|verdict)/i.test(l) && !/v[ée]rifier/i.test(l));
   if (start < 0) return analysis;

@@ -29,7 +29,7 @@ function flagExpired(markdown, now = new Date()) {
     next = date ? line.replace(STILL_VALID, `validité dépassée depuis le ${date}, à faire confirmer`) : next;
     // Un contrôle échu n'est plus un argument de vente
     if (sanitation && SALES.test(next)) {
-      next = next.replace(/assainissement(?:\s+collectif)?\s+conforme(?=\s*(?:[,.;)]|$))/gi, 'contrôle d’assainissement à renouveler');
+      next = next.replace(/assainissement(?:\s+collectif)?\s+conforme(?=\s*(?:[,.;)]|$))/gi, 'assainissement collectif (contrôle échu, à refaire)');
     }
     return next;
   });

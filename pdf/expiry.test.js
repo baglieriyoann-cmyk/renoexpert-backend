@@ -94,3 +94,35 @@ test('« non vérifié » n’est pas écrit deux fois', () => {
   const out = reconcileWithDocuments('Rénovation énergétique (objectif D → C non vérifié), sols neufs.', section).analysis;
   assert.equal(out.match(/non vérifié/g).length, 1, out);
 });
+
+const merchant = [
+  '## Synthèse', 'Marge brute : 37 200 € pour 142 800 €.',
+  '## Tableau financier prévisionnel', '### Coûts', '- Prix achat : 110 000 €', '- Frais notaire MB (3 %) : 3 300 €',
+  '- Travaux matériaux : 20 000 €', '- Travaux main d’œuvre : 0 €', '- Frais financiers : 4 000 €', '- Honoraires : 2 000 €',
+  '- Commercialisation : 3 500 €', '- TOTAL : 142 800 €', '### Revenus', '- Prix de revente estimé : 180 000 €',
+  '### Marge', '- Marge brute : 37 200 €', '- Rentabilité : 26,1 %', '',
+
+  '### Hypothèses retenues', '- Financement : crédit 24 mois, montant emprunté ~100 000 €, taux ~4,5 %, frais financiers forfaitarisés à 4 000 €.',
+  '## Travaux', 'Rentabilité économique : marge économique = 18 700 € soit 10,5 %.', '', '| Poste | Matériaux | Main d’œuvre | Total |', '|---|---|---|---|', '| Tout | 18 700 € | 18 500 € | 37 200 € |',
+  '## Prix d’achat à proposer selon la marge visée', '| Scénario | Prix d’achat proposé | Marge brute résultante | Rentabilité |', '|---|---|---|---|',
+  '| Offre réaliste (recommandée) | 97 000 € | 50 590 € | 39,1 % |', '',
+  'La marge brute trésorerie de 29 700 € à ce prix reste acceptable, mais la marge économique (si l’on valorise la main-d’œuvre) descend à ~11 200 €.',
+  '## Recommandation finale', '🟡 GO avec négociation'
+].join('\n');
+
+test('intérêts relevés d’après les hypothèses, marges fausses remplacées', () => {
+  const { analysis, check } = guardMerchantReport(merchant, { prix_demande: '110000', now });
+  assert.equal(check.complete, true, check.reason);
+  assert.equal(check.cost, 147800);
+  assert.equal(check.margin, 32200);
+  assert.match(analysis, /Frais financiers : 9 000 €/);
+  assert.match(analysis, /forfaitarisés à 9 000 €/);
+  assert.doesNotMatch(analysis, /29 700|11 200|4 000 €|10,5 %/);
+  assert.match(analysis, /32 200 € en trésorerie, 13 700 €/);
+  assert.equal(guardMerchantReport(analysis, { prix_demande: '110000', now }).analysis, analysis);
+});
+
+test('les chiffres cerclés et caractères invisibles ne sortent pas en carrés', () => {
+  const { parse } = require('./markdown');
+  assert.equal(parse('Pack \u2460 + \u2461, proximi\u00adté')[0].text, 'Pack 1 + 2, proximité');
+});

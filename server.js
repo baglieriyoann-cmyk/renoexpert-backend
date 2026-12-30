@@ -2756,10 +2756,10 @@ Sous le tableau : une phrase de synthèse donnant le prix d'achat maximum au-del
 RÈGLES DE FIABILITÉ (OBLIGATOIRES, sur tout le rapport) :
 - Chiffres : toute marge ou rentabilité citée hors tableaux reprend exactement celles du tableau financier. Ne cite pas de montant approximatif. Rentabilité = marge brute / coût total.
 - Commercialisation et honoraires : montants forfaitaires. N'écris aucun pourcentage à leur sujet.
-- Frais financiers : précise qu'ils sont maintenus constants entre les scénarios.
+- Frais financiers : intérêts = montant emprunté × taux × durée en années (remboursement en fin de prêt). Écris une ligne « Financement » donnant le montant emprunté, le taux et la durée en mois, et précise que les frais sont maintenus constants entre les scénarios.
 - Main-d'œuvre non payée : distingue la rentabilité de trésorerie de la rentabilité économique ; ne dis jamais qu'une marge positive serait négative. Avant de commenter ce que donnerait l'opération avec des artisans, calcule la marge économique = revente − (coût total + main-d'œuvre théorique) et n'écris « négative » ou « pas rentable » que si ce résultat est inférieur à zéro. La rentabilité du tableau est HORS main-d'œuvre : ne la présente jamais comme l'incluant.
 - DPE : la classe actuelle est celle du document (avec sa date). Toute classe après travaux est un "objectif non vérifié", sauf si le programme chiffré correspond exactement à un scénario du DPE (mêmes travaux, pompe à chaleur comprise le cas échéant).
-- Surfaces : ne remplace pas la surface saisie par la surface d'un document ; indique l'origine de chacune et ne suppose pas qu'une véranda est comprise dans la surface Carrez.
+- Surfaces : tous les calculs au m² (revente, travaux) utilisent la surface saisie ; ne la remplace pas par la surface d'un document ; indique l'origine de chacune et ne suppose pas qu'une véranda est comprise dans la surface Carrez.
 - Diagnostics : cite la source de chaque constat et distingue défaut documenté, intervention recommandée et estimation de travaux. Une anomalie électrique n'impose pas à elle seule le remplacement complet du tableau.
 - Contrôle daté dont la validité est échue (assainissement, etc.) : indique l'échéance et le besoin de confirmation.
 - Photos : ne conclus jamais à une structure saine ou à l'absence de désordre ; écris "non vérifié".`,
@@ -3308,7 +3308,7 @@ function buildLotsContextBlock(lots) {
     const nom = lot.name || ('Lot ' + (idx + 1));
     bloc += `\n### ${nom}\n`;
     bloc += `- Surface${lot.m2Jardin ? ' habitable' : ''} : ${lot.m2 ? lot.m2 + ' m²' : 'non précisée'}\n`;
-    if (lot.m2Jardin) bloc += `- Surface de jardin : ${lot.m2Jardin} m²\n`;
+    if (Number(lot.m2Jardin) > 0) bloc += `- Surface de jardin : ${lot.m2Jardin} m²\n`;
     bloc += `- Nature : ${lot.type || 'non précisée'}${lot.terrainSubtype ? ' — ' + lot.terrainSubtype : ''}\n`;
     if (lot.etage) bloc += `- Étage : ${lot.etage}\n`;
     if (Array.isArray(lot.currentFeatures) && lot.currentFeatures.length) {
