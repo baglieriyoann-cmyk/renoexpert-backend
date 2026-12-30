@@ -2757,7 +2757,7 @@ RÈGLES DE FIABILITÉ (OBLIGATOIRES, sur tout le rapport) :
 - Chiffres : toute marge ou rentabilité citée hors tableaux reprend exactement celles du tableau financier. Ne cite pas de montant approximatif. Rentabilité = marge brute / coût total.
 - Commercialisation et honoraires : montants forfaitaires. N'écris aucun pourcentage à leur sujet.
 - Frais financiers : précise qu'ils sont maintenus constants entre les scénarios.
-- Main-d'œuvre non payée : distingue la rentabilité de trésorerie de la rentabilité économique ; ne dis jamais qu'une marge positive serait négative.
+- Main-d'œuvre non payée : distingue la rentabilité de trésorerie de la rentabilité économique ; ne dis jamais qu'une marge positive serait négative. Avant de commenter ce que donnerait l'opération avec des artisans, calcule la marge économique = revente − (coût total + main-d'œuvre théorique) et n'écris « négative » ou « pas rentable » que si ce résultat est inférieur à zéro. La rentabilité du tableau est HORS main-d'œuvre : ne la présente jamais comme l'incluant.
 - DPE : la classe actuelle est celle du document (avec sa date). Toute classe après travaux est un "objectif non vérifié", sauf si le programme chiffré correspond exactement à un scénario du DPE (mêmes travaux, pompe à chaleur comprise le cas échéant).
 - Surfaces : ne remplace pas la surface saisie par la surface d'un document ; indique l'origine de chacune et ne suppose pas qu'une véranda est comprise dans la surface Carrez.
 - Diagnostics : cite la source de chaque constat et distingue défaut documenté, intervention recommandée et estimation de travaux. Une anomalie électrique n'impose pas à elle seule le remplacement complet du tableau.

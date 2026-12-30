@@ -330,6 +330,11 @@ const moneyValues = text => [...text.matchAll(new RegExp(MONEY_TOKEN.source, 'gi
 const percentValues = text => [...text.matchAll(/([−-]?\d+(?:[,.]\d+)?)\s*%/g)].map(m => Number(m[1].replace('−', '-').replace(',', '.')));
 
 // Toute phrase qui donne une marge ou une rentabilité doit reprendre le calcul commun
+// Avec une marge économique positive, ces annonces sont fausses dès que le paragraphe parle de main-d'œuvre
+const LOSS = /(?:pas|non|plus|peu)\s+(?:\S+\s+)?rentable|à perte|déficitaire|marge(?:\s+(?:brute|nette|économique))?\s+(?:(?:serait|deviendrait|devient|devenait|tomberait|passerait)\s+(?:en\s+)?)?négative|ne serait (?:pas|plus) viable/i;
+const LABOUR_TOPIC = /main[- ]d.{0,2}(?:oe|œ)uvre|sans cette [ée]conomie|artisans?(?![\wÀ-ÿ])/i;
+const LABOUR_INCLUDED = /(?:en\s+)?(?:incluant|y compris|comprenant)\s+(?:la\s+)?(?:valeur de (?:la\s+)?)?main[- ]d.{0,2}(?:oe|œ)uvre(?:\s+[ée]conomis[ée]e)?/i;
+
 function alignSentences(lines, protectedIndexes, facts) {
   let verified = true;
   const summary = `Marge brute prévisionnelle : ${money(facts.margin)} pour un coût total de ${money(facts.cost)} et une revente estimée de ${money(facts.revenue)} (rentabilité ${percent(facts.rate)}).`;
@@ -340,9 +345,13 @@ function alignSentences(lines, protectedIndexes, facts) {
     const prefix = line.match(LINE_PREFIX)[0];
     let changed = false;
     const kept = [];
-    for (const sentence of line.slice(prefix.length).split(SENTENCES)) {
-      if (economic && economic.margin > 0 && /main[- ]d.{0,2}(?:oe|œ)uvre|sans cette [ée]conomie/i.test(sentence) &&
-          /(?:pas|non|plus|peu)\s+(?:\S+\s+)?rentable|à perte|déficitaire|marge (?:serait )?négative|ne serait (?:pas|plus) viable/i.test(sentence)) {
+    for (let sentence of line.slice(prefix.length).split(SENTENCES)) {
+      // Le taux payé sans main-d'œuvre ne peut pas être dit « main-d'œuvre incluse »
+      if (economic && LABOUR_INCLUDED.test(sentence) && percentValues(sentence).some(v => Math.abs(v - facts.rate) <= 0.55)) {
+        sentence = sentence.replace(LABOUR_INCLUDED, 'hors main-d’œuvre, non payée');
+        changed = true;
+      }
+      if (economic && economic.margin > 0 && LABOUR_TOPIC.test(line) && LOSS.test(sentence)) {
         kept.push(`Avec la main-d’œuvre théorique (${money(economic.labour)}) valorisée, la marge resterait positive : ${money(economic.margin)} (${percent(economic.rate)} des coûts) ; la rentabilité affichée est une rentabilité de trésorerie.`);
         changed = true;
         continue;

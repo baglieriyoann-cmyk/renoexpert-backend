@@ -40,7 +40,7 @@ function labelGoals(sentence, current, inTable) {
   if (!/\bDPE\b|[ée]nerg|[ée]tiquette|class|rénov/i.test(sentence) || /interdi|loi |réglement|location/i.test(sentence) || sentence.includes(UNPROVEN)) return sentence;
   const better = letter => letter < current;
   let text = sentence.replace(/DPE(?:\s+après\s+travaux)?\s+amélioré/gi, 'DPE après travaux à calculer');
-  text = text.replace(/(?<![\wÀ-ÿ])([A-G])\s*(?:→|->|=>|➜)\s*([A-G])(?![\wÀ-ÿ'’])/g,
+  text = text.replace(/(?<![\wÀ-ÿ])([A-G])\s*(?:→|->|=>|➜)\s*([A-G])(?![\wÀ-ÿ'’])(?:,?\s+non vérifiée?(?![\wÀ-ÿ]))?/g,
     (found, from, to) => (better(to) ? `${from} actuel → ${to}, ${UNPROVEN}` : found));
   if (text.includes(UNPROVEN)) return text;
   const target = /((?:[Cc]lasses?|DPE)\s*:?\s*|(?:vers|en)\s+(?:(?:la\s+)?classe\s+)?)([A-C])((?:\s+ou\s+[A-C])?)(?![\wÀ-ÿ'’])/;

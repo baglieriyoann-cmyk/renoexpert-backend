@@ -141,7 +141,8 @@ function addReserves(analysis, check, sanitationExpiredOn) {
 
 function guardMerchantReport(markdown, { prix_demande, prix_revente_vise, now } = {}) {
   // Lignes réduites à une puce vide : elles s’imprimeraient comme un tiret isolé
-  const cleaned = String(markdown == null ? '' : markdown).split('\n').filter(l => !/^\s*[-*+•]\s*$/.test(l)).join('\n');
+  const cleaned = String(markdown == null ? '' : markdown).split('\n').filter(l => !/^\s*[-*+•]\s*$/.test(l)).join('\n')
+    .replace(/non vérifié(?:[ ,]+non vérifié)+(?![\wÀ-ÿ])/g, 'non vérifié');
   const dated = flagExpired(removeReserves(removeSection(cleaned, WARNING_TITLE)), now);
   const source = dated.analysis;
   const check = recalculateMerchantFinancials(source, { prix_demande, prix_revente_vise });

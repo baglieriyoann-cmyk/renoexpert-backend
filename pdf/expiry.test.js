@@ -72,3 +72,25 @@ test('un poste dont le libellé contient « total » reste compté dans les trav
   assert.equal(check.works.materialsEstimate, expected.materialsEstimate);
   assert.equal(check.works.labourTheoretical, expected.labourTheoretical);
 });
+
+test('avec une marge économique positive, aucune phrase ne l’annonce négative', () => {
+  const { report, input } = require('./fixtures/margny');
+  const base = typeof report === 'function' ? report() : report;
+  const rate = guardMerchantReport(base, { ...input, now }).check.rate.toFixed(1).replace('.', ',');
+  const text = [
+    'Si l’opérateur devait faire appel à des artisans, le budget augmenterait et la marge brute deviendrait négative au prix demandé.',
+    'Sans l’économie de main d’œuvre, les travaux coûteraient plus cher. La marge deviendrait négative.',
+    'La marge ressort à ' + rate + ' % du coût total incluant main d’œuvre économisée.'
+  ].join('\n\n');
+  const { analysis, check } = guardMerchantReport(base.replace('## Tableau financier', text + '\n\n## Tableau financier'), { ...input, now });
+  assert.ok(check.economic.margin > 0);
+  assert.doesNotMatch(analysis, /deviendrait négative|incluant main/);
+  assert.match(analysis, /hors main-d’œuvre, non payée/);
+  assert.equal(guardMerchantReport(analysis, { ...input, now }).analysis, analysis);
+});
+
+test('« non vérifié » n’est pas écrit deux fois', () => {
+  const section = '- DPE relevé dans le document joint — classe actuelle : D.';
+  const out = reconcileWithDocuments('Rénovation énergétique (objectif D → C non vérifié), sols neufs.', section).analysis;
+  assert.equal(out.match(/non vérifié/g).length, 1, out);
+});
