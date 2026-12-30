@@ -22,6 +22,8 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const pdfGen = require('./pdfGenerator');
 const sharp = require('sharp');
+const { guardMerchantReport } = require('./pdf/reportGuard');
+const documentCheck = require('./pdf/documentCheck');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -2704,6 +2706,14 @@ DOCUMENTS COMPLÉMENTAIRES (si fournis) : les documents ne sont pas étiquetés 
 - Marge brute : XX €
 - Rentabilité : XX%
 
+### Hypothèses retenues
+- Fourchette de revente : [prix bas prudent] à [prix haut] (le tableau ci-dessus retient le prix réaliste)
+- Financement : [montant emprunté, durée, taux, frais — à confirmer avec la banque]
+- Honoraires et commercialisation : [base de calcul]
+- Travaux : [devis fournis, ou estimation sans devis à confirmer]
+
+[FORMAT OBLIGATOIRE des parties Coûts, Revenus et Marge : une seule valeur exacte par ligne, "Libellé : 12 000 €", sans commentaire, sans parenthèse après le montant, sans "≈" ni fourchette. Une seule ligne de revenu (le prix réaliste). Toutes les explications vont dans "Hypothèses retenues".]
+
 ## Prix d'achat à proposer selon la marge visée 💰
 [SECTION OBLIGATOIRE — c'est la conclusion la plus utile du rapport pour l'opération MB. Reprends le prix demandé (ou le prix estimé si non fourni) et construis un tableau reliant chaque prix d'achat possible à la marge brute et à la rentabilité qui en résultent, pour permettre de choisir directement l'offre à proposer :
 
@@ -2729,7 +2739,7 @@ Sous le tableau : une phrase de synthèse donnant le prix d'achat maximum au-del
 
 ## Recommandation finale
 🟢 GO / 🟡 GO avec négociation / 🔴 PASS
-[Justification]`,
+[Un seul de ces trois avis, puis la justification. "GO" seul uniquement si le prix demandé est inférieur ou égal au prix de l'offre recommandée ; s'il faut négocier pour atteindre la marge, écris "GO avec négociation".]`,
 
   // Prompt Express : ultra-court, résultat en 30 secondes
   express: `Tu es un expert bâtiment français. Analyse cette photo et réponds UNIQUEMENT avec ce format exact (5 lignes max) :
@@ -3103,7 +3113,9 @@ async function uploadPdfToAnthropic(file) {
 async function fileToContent(file, resizedBuffer) {
   if (file.mimetype === 'application/pdf') {
     if (file.buffer.length > PDF_INLINE_THRESHOLD) {
-      const fileId = await uploadPdfToAnthropic(file);
+      // Un seul envoi par fichier, même si l'analyse et le relevé des documents le lisent en parallèle
+      file.anthropicUpload = file.anthropicUpload || uploadPdfToAnthropic(file);
+      const fileId = await file.anthropicUpload;
       return { type: 'document', source: { type: 'file', file_id: fileId } };
     }
     return {
@@ -3197,6 +3209,28 @@ async function analyzeWithClaude(prompt, photos, additionalContext = '', extraDo
   }
 
   return message.content[0].text;
+}
+
+// Relève DPE et surfaces dans les documents joints, pour les comparer au rapport.
+// Retourne null en cas d'échec : le contrôle ne doit jamais bloquer l'analyse.
+async function extractDocumentFacts(documents, labels) {
+  try {
+    const content = await buildFilesContentBlocks([], documents, [], labels);
+    content.push({ type: 'text', text: documentCheck.EXTRACTION_PROMPT });
+    const message = await anthropic.beta.messages.create({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 2000,
+      tools: [documentCheck.EXTRACTION_TOOL],
+      tool_choice: { type: 'tool', name: documentCheck.EXTRACTION_TOOL.name },
+      messages: [{ role: 'user', content }],
+      betas: [FILES_API_BETA]
+    }, { timeout: 120 * 1000, maxRetries: 0 });
+    const block = message.content.find(b => b.type === 'tool_use');
+    return block ? block.input : null;
+  } catch (err) {
+    console.error('Relevé des documents impossible :', err.message);
+    return null;
+  }
 }
 
 // Parse le champ comments (JSON array de strings) envoyé en multipart par le front
@@ -3615,7 +3649,15 @@ Pour le prix de REVENTE après travaux, base-toi sur les données DVF ci-dessus.
         : `Devis d'artisan fourni pour le LOT ${devisLotMap[idx] || '?'} — chiffrage réel à confronter à ton estimation pour ce lot.`);
     });
 
-    const analysis = await analyzeWithClaude(PROMPTS.marchand, photos, context, extraDocs, photoComments, docLabels);
+    const [rawAnalysis, facts] = await Promise.all([
+      analyzeWithClaude(PROMPTS.marchand, photos, context, extraDocs, photoComments, docLabels),
+      documentsFiles.length ? extractDocumentFacts(documentsFiles, docLabels.slice(0, documentsFiles.length)) : Promise.resolve(null)
+    ]);
+    const checked = documentsFiles.length
+      ? documentCheck.addDocumentSection(rawAnalysis, facts, { surface, lots, documentCount: documentsFiles.length })
+      : rawAnalysis;
+    const { analysis, check } = guardMerchantReport(checked, { prix_demande });
+    if (!check.complete) console.warn('Contrôle financier marchand incomplet :', check.reason);
     await incrementAnalysesCounter(req.user.id, getModeFromReq(req), req.creditCost || 0);
     const frais_notaire_mb_3pct = Math.round(parseFloat(prix_demande) * 0.03);
     if (!res.headersSent) res.json({ success: true, analysis, frais_notaire_mb_3pct, dvf_utilise: !!dvf });
@@ -3788,7 +3830,17 @@ Nombre de lots : ${nb_lots}
 
 `;
     const { photos, extraDocs, docLabels, photoComments } = extractRefineFiles(req);
-    const analysis = await refineWithClaude(PROMPTS.marchand, previousAnalysis, instructions, context, photos, extraDocs, photoComments, docLabels);
+    const { analysis: previous, previous: previousSection } = documentCheck.takeDocumentSection(previousAnalysis);
+    const newDocuments = (req.files && req.files.documents) || [];
+    const [rawAnalysis, facts] = await Promise.all([
+      refineWithClaude(PROMPTS.marchand, previous, instructions, context, photos, extraDocs, photoComments, docLabels),
+      newDocuments.length ? extractDocumentFacts(newDocuments, docLabels.slice(0, newDocuments.length)) : Promise.resolve(null)
+    ]);
+    // De nouvelles valeurs remplacent le contrôle précédent ; sinon on le conserve
+    const checked = documentCheck.hasFacts(facts) || (newDocuments.length && !previousSection)
+      ? documentCheck.addDocumentSection(rawAnalysis, facts, { surface, documentCount: newDocuments.length })
+      : documentCheck.restoreDocumentSection(rawAnalysis, previousSection);
+    const { analysis } = guardMerchantReport(checked, { prix_demande });
     await incrementAnalysesCounter(req.user.id, getModeFromReq(req), req.creditCost || 0);
     const frais_notaire_mb_3pct = prix_demande ? Math.round(parseFloat(prix_demande) * 0.03) : null;
     res.json({ success: true, analysis, frais_notaire_mb_3pct });
@@ -4528,7 +4580,7 @@ app.get('/api/biens/:id/avis', generalLimiter, requireAuth, async (req, res) => 
 
 app.post('/api/pdf/marchand', generalLimiter, requireAuth, async (req, res) => {
   try {
-    const { analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie, cover_photo, use_branding } = req.body;
+    const { analysis, mb_societe, location, surface, prix_demande, prix_revente_vise, nb_lots, strategie, cover_photo, use_branding } = req.body;
     if (!analysis) return res.status(400).json({ error: 'Analyse manquante' });
     const cp = extraireCodePostal(location);
     const [branding, photo, dvf] = await Promise.all([
@@ -4537,7 +4589,7 @@ app.post('/api/pdf/marchand', generalLimiter, requireAuth, async (req, res) => {
       cp ? Promise.race([getDVFData(cp, extraireNomCommune(location)), new Promise(r => setTimeout(() => r(null), 8000))]).catch(() => null) : Promise.resolve(null)
     ]);
     pdfGen.generateMarchandPDF({
-      analysis, mb_societe, location, surface, prix_demande, nb_lots, strategie,
+      analysis, mb_societe, location, surface, prix_demande, prix_revente_vise, nb_lots, strategie,
       branding, cover_photo: photo, dvf
     }, res);
   } catch (error) {

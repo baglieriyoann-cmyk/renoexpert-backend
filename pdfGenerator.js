@@ -10,19 +10,13 @@
 //   pdf/reports.js         visite, locatif, réparation, annonce, express, avis de valeur
 // Les signatures generateXxxPDF(data, res) restent inchangées pour server.js.
 const { generateMarchandPDF: renderMarchandPDF } = require('./pdf/marchandReport');
-const { recalculateMerchantFinancials } = require('./pdf/financialCheck');
+const { guardMerchantReport } = require('./pdf/reportGuard');
 const reports = require('./pdf/reports');
 
 function generateMarchandPDF(data, res) {
   const input = data || {};
-  const check = recalculateMerchantFinancials(input.analysis);
-  let analysis = check.analysis;
-  if (!check.complete) {
-    analysis = [analysis, '## Contrôle financier incomplet\nLe tableau financier ou les scénarios n’ont pas pu être contrôlés sans ambiguïté. Les montants d’origine sont conservés ; une vérification manuelle est nécessaire.']
-      .filter(Boolean)
-      .join('\n\n');
-  }
-  return renderMarchandPDF({ ...input, analysis }, res);
+  const { analysis, check } = guardMerchantReport(input.analysis, input);
+  return renderMarchandPDF({ ...input, analysis, finance: check }, res);
 }
 
 module.exports = {

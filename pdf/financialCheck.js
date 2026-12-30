@@ -63,6 +63,16 @@ function parseMoney(value, allowApproximation = false) {
   return Number.isFinite(amount) ? { amount } : null;
 }
 
+// Montant d'une ligne du bilan : tolère « ≈ » et un commentaire entre parenthèses ou après un tiret.
+// Une fourchette ou tout autre texte reste refusé.
+function parseLineMoney(value) {
+  const text = stripMarkdown(value)
+    .replace(/\s*\([^()]*\)\s*$/, '')
+    .replace(/\s+[—–]\s+\D.*$/, '')
+    .replace(/\s+(?:HT|TTC)$/i, '');
+  return parseMoney(text, true);
+}
+
 function money(value) {
   const rounded = Math.round(value);
   const sign = rounded < 0 ? '−' : '';
@@ -180,6 +190,7 @@ function containsMoney(line, expected) {
 
 function updateNarrative(lines, protectedIndexes, base, scenarios) {
   const output = lines.slice();
+  let verified = true;
   const baseCostLabel = /(?:co[uû]ts?\s+tot(?:al|aux)|total\s+des\s+co[uû]ts?)\s*[:=]\s*/i;
   const baseGrossLabel = /marge\s+brute\s*[:=]\s*/i;
   const baseRateLabel = /(?:taux\s+de\s+)?rentabilit[ée]\s*[:=]\s*/i;
@@ -187,12 +198,12 @@ function updateNarrative(lines, protectedIndexes, base, scenarios) {
   const scenarioGrossLabel = /marge(?:\s+(?:brute|estim[ée]e?))?\s*(?::|=|est(?:im[ée]e)?\s+(?:de|à)|tombe\s+à|descend(?:ra)?\s+sous)\s*/i;
   const scenarioRateLabel = /(?:taux\s+de\s+)?rentabilit[ée]\s*(?::|=|est(?:im[ée]e)?\s+(?:de|à)|atteint\s*)\s*/i;
 
-  for (let i = 0; i < output.length; i++) {
+  lines: for (let i = 0; i < output.length; i++) {
     if (protectedIndexes.has(i) || output[i].includes('|')) continue;
     let line = output[i];
     const scenarioMatches = scenarios.filter(s => containsMoney(line, s.purchase));
     if (scenarioMatches.length > 1) {
-      if (scenarioCostLabel.test(line) || scenarioGrossLabel.test(line) || scenarioRateLabel.test(line)) return null;
+      if (scenarioCostLabel.test(line) || scenarioGrossLabel.test(line) || scenarioRateLabel.test(line)) { verified = false; continue; }
     }
     if (scenarioMatches.length === 1) {
       const scenario = scenarioMatches[0];
@@ -202,17 +213,17 @@ function updateNarrative(lines, protectedIndexes, base, scenarios) {
         [scenarioRateLabel, percent(scenario.rate), PERCENT_TOKEN]
       ]) {
         const replaced = replaceAfterLabel(line, pattern, value, token);
-        if (!replaced.ok) return null;
+        if (!replaced.ok) { verified = false; continue lines; }
         line = replaced.line;
       }
     } else {
       for (const [pattern, value] of [[baseCostLabel, money(base.cost)], [baseGrossLabel, money(base.margin)]]) {
         const replaced = replaceAfterLabel(line, pattern, value, MONEY_TOKEN);
-        if (!replaced.ok) return null;
+        if (!replaced.ok) { verified = false; continue lines; }
         line = replaced.line;
       }
       const rate = replaceAfterLabel(line, baseRateLabel, percent(base.rate), PERCENT_TOKEN);
-      if (!rate.ok) return null;
+      if (!rate.ok) { verified = false; continue; }
       line = rate.line;
       const gross = baseGrossLabel.exec(line);
       if (gross) {
@@ -233,10 +244,10 @@ function updateNarrative(lines, protectedIndexes, base, scenarios) {
     const mentionsMetric = /\bmarge\b|rentabilit[ée]|co[uû]t\s+total/i.test(line);
     const declaredTarget = /marge\s+(?:vis[ée]e|minimale acceptable|cible|souhait[ée]e)|rentabilit[ée]\s+(?:vis[ée]e|cible)/i.test(line);
     const recognizedOutput = [baseCostLabel, baseGrossLabel, baseRateLabel, scenarioCostLabel, scenarioGrossLabel, scenarioRateLabel].some(pattern => pattern.test(line));
-    if (mentionsMetric && hasFinancialFigure && !declaredTarget && !recognizedOutput) return null;
+    if (mentionsMetric && hasFinancialFigure && !declaredTarget && !recognizedOutput) verified = false;
     output[i] = line;
   }
-  return output;
+  return { lines: output, verified };
 }
 
 function incomplete(original, reason) {
@@ -249,7 +260,8 @@ function recalculateMerchantFinancials(markdown) {
   const lines = original.split('\n');
   const allSections = sections(lines);
   const financeSections = allSections.filter(s => /tableau financier|bilan financier|plan de financement/i.test(normalize(s.title)));
-  const scenarioSections = allSections.filter(s => /scenario|prix d.?achat.*(?:marge|negociation)/i.test(normalize(s.title)));
+  let scenarioSections = allSections.filter(s => /scenario|prix d.?achat.*(?:marge|negociation)/i.test(normalize(s.title)));
+  if (scenarioSections.length > 1) scenarioSections = scenarioSections.filter(s => /prix d.?achat/.test(normalize(s.title)));
   if (financeSections.length !== 1 || scenarioSections.length !== 1) {
     return incomplete(original, 'Section financière ou section de scénarios absente ou ambiguë.');
   }
@@ -286,7 +298,7 @@ function recalculateMerchantFinancials(markdown) {
 
   const parsedCosts = [];
   for (const item of costItems) {
-    const parsed = parseMoney(item.value);
+    const parsed = parseLineMoney(item.value);
     if (!parsed || parsed.amount < 0) return incomplete(original, 'Montant de coût absent, négatif ou ambigu.');
     parsedCosts.push({ ...item, amount: parsed.amount });
   }
@@ -295,12 +307,10 @@ function recalculateMerchantFinancials(markdown) {
   const purchase = purchases[0];
   const variableFees = [];
   for (const item of parsedCosts) {
-    const rateMatch = item.label.match(/\((\d+(?:[,.]\d+)?)\s*%\)/);
-    if (!rateMatch) {
-      if (/%/.test(item.label)) return incomplete(original, 'Base d’un frais variable non reconnue.');
-      continue;
-    }
-    if (!/notaire/i.test(item.label)) return incomplete(original, 'Frais indexé sur un pourcentage non pris en charge.');
+    const isNotary = /notaire/i.test(item.label);
+    const rateMatch = item.label.match(isNotary ? /(\d+(?:[,.]\d+)?)\s*%/ : /\((\d+(?:[,.]\d+)?)\s*%\)/);
+    if (!rateMatch) continue;
+    if (!isNotary) return incomplete(original, 'Frais indexé sur un pourcentage non pris en charge.');
     const rate = Number(rateMatch[1].replace(',', '.'));
     const expected = Math.round(purchase.amount * rate / 100);
     if (!Number.isFinite(rate) || Math.abs(expected - item.amount) > 1) return incomplete(original, 'Le pourcentage des frais notariés ne concorde pas avec le prix d’achat.');
@@ -308,9 +318,15 @@ function recalculateMerchantFinancials(markdown) {
   }
   if (variableFees.length !== 1) return incomplete(original, 'La base explicite des frais notariés en % manque ou est ambiguë.');
 
+  const alternative = /prudent|realiste|optimiste|pessimiste|\b(?:bas|haut|haute|basse)\b/;
+  let retained = revenueItems;
+  if (revenueItems.filter(item => alternative.test(normalize(item.label))).length > 1) {
+    retained = revenueItems.filter(item => /realiste/.test(normalize(item.label)));
+    if (retained.length !== 1) return incomplete(original, 'Plusieurs hypothèses de revente sans hypothèse réaliste unique.');
+  }
   const parsedRevenues = [];
-  for (const item of revenueItems) {
-    const parsed = parseMoney(item.value);
+  for (const item of retained) {
+    const parsed = parseLineMoney(item.value);
     if (!parsed || parsed.amount < 0) return incomplete(original, 'Montant de revenu absent, négatif ou ambigu.');
     parsedRevenues.push({ ...item, amount: parsed.amount });
   }
@@ -346,7 +362,7 @@ function recalculateMerchantFinancials(markdown) {
     const scenarioCost = scenarioPurchase + fixedCosts + variableFees.reduce((sum, fee) => sum + scenarioPurchase * fee.rate / 100, 0);
     const scenarioMargin = totalRevenue - scenarioCost;
     const scenarioRate = 100 * scenarioMargin / scenarioCost;
-    scenarioResults.push({ purchase: scenarioPurchase, cost: scenarioCost, margin: scenarioMargin, rate: scenarioRate });
+    scenarioResults.push({ label: stripMarkdown(scenario.row.cells[cols.scenario]), purchase: scenarioPurchase, cost: scenarioCost, margin: scenarioMargin, rate: scenarioRate });
     const cells = scenario.row.cells.slice();
     for (const [column, value] of [[cols.total, scenarioCost], [cols.gross, scenarioMargin], [cols.rate, scenarioRate]]) {
       if (column !== null) cells[column] = wrapLike(cells[column], column === cols.rate ? percent(value) : money(value));
@@ -360,9 +376,18 @@ function recalculateMerchantFinancials(markdown) {
   protectedIndexes.add(scenarioTable.separatorIndex);
   scenarioTable.rows.forEach(row => protectedIndexes.add(row.index));
   const narrative = updateNarrative(lines, protectedIndexes, { cost: totalCost, margin: grossMargin, rate: baseRate }, scenarioResults);
-  if (!narrative) return incomplete(original, 'Une référence financière narrative ne peut pas être reliée sûrement à sa base.');
-  const updated = narrative.map((line, index) => edits.has(index) ? edits.get(index) : line).join('\n');
-  return { analysis: updated, complete: true, reason: null };
+  const updated = narrative.lines.map((line, index) => edits.has(index) ? edits.get(index) : line).join('\n');
+  return {
+    analysis: updated,
+    complete: true,
+    textVerified: narrative.verified,
+    reason: null,
+    purchase: purchase.amount,
+    revenue: totalRevenue,
+    margin: grossMargin,
+    rate: baseRate,
+    scenarios: scenarioResults
+  };
 }
 
 module.exports = { recalculateMerchantFinancials };

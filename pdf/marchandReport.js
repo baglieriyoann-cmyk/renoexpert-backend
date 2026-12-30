@@ -30,16 +30,25 @@ function extractKPIs(ctx) {
       if (tot) { travaux = plainText(tot[tot.length - 1]); break; }
     }
   }
-  const revente = findKV(kvs, /prix de revente|revente estim|valeur apr[eè]s travaux|chiffre d['’]affaires/i, /ajustement/i);
+  const revente = findKV(kvs, /revente r[ée]aliste/i) || findKV(kvs, /prix de revente|revente estim|valeur apr[eè]s travaux|chiffre d['’]affaires/i, /ajustement/i);
   const marge = findKV(kvs, /^marge brute|^marge nette|^marge\b/i);
   const renta = findKV(kvs, /rentabilit[ée]|taux de marge/i);
   const margeValue = parseAmount(marge);
+  // Revente et marge viennent du contrôle financier ; sans contrôle, aucune marge n'est mise en avant
+  const finance = data.finance;
+  const verified = !!(finance && finance.complete);
+  const vise = Number(data.prix_revente_vise) > 0 ? 'Visé : ' + fmtEUR(Number(data.prix_revente_vise)) : null;
+  const margeCard = !finance
+    ? { value: kpiDisplay(marge), sub: renta ? 'Rentabilité ' + cleanText(renta.replace(/\([^)]*\)/g, '').trim()) : null,
+        tone: margeValue != null && margeValue < 0 ? 'negative' : 'accent' }
+    : verified
+      ? { value: fmtEUR(finance.margin), sub: 'Rentabilité ' + fmtNumber(finance.rate, 1) + ' %', tone: finance.margin < 0 ? 'negative' : 'accent' }
+      : { value: null, emptyText: 'À vérifier' };
   return [
     { label: 'Prix d’achat', value: kpiDisplay(prix) },
     { label: 'Budget travaux estimé', value: kpiDisplay(travaux) },
-    { label: 'Valeur après travaux', value: kpiDisplay(revente) },
-    { label: 'Marge estimée', value: kpiDisplay(marge), sub: renta ? 'Rentabilité ' + cleanText(renta.replace(/\([^)]*\)/g, '').trim()) : null,
-      tone: margeValue != null && margeValue < 0 ? 'negative' : 'accent' }
+    { label: 'Revente estimée', value: verified ? fmtEUR(finance.revenue) : kpiDisplay(revente), sub: vise, emptyText: vise || 'Voir le détail' },
+    { label: 'Marge estimée', ...margeCard }
   ];
 }
 
@@ -69,7 +78,7 @@ function drawFinancial(r, section) {
   }
   if (!groups.couts.length && !groups.marge.length) return false; // format inattendu → rendu générique
 
-  const shortLabel = l => l.replace(/\s*\(([^)]{16,})\)/g, '').trim();
+  const shortLabel = l => l.replace(/\s*\(([^)]{10,})\)/g, '').trim();
   const doc = r.doc;
   const leftW = W * 0.58;
   const rightW = W - leftW;
@@ -160,6 +169,7 @@ function generateMarchandPDF(data, res) {
         warning: 'Opération viable sous réserve de négociation du prix',
         negative: 'Opération déconseillée en l’état'
       });
+      if (v && /^Avis à confirmer/i.test(v.label)) Object.assign(v, { caption: 'Chiffres à vérifier avant toute décision', coverPrefix: '' });
       return v ? { ...v, section: s } : null;
     },
     dpe: { after: [/analyse du bien|[ée]tat du bien|diagnostic/i, /synth[eè]se/i] },

@@ -144,6 +144,9 @@ function extractDPE(text, kvs) {
       if (m) current = m[1].toUpperCase();
     }
   }
+  // La classe relevée dans un document joint prime sur celle du texte (un seul DPE de logement)
+  const documented = [...String(text || '').matchAll(/DPE relevé dans le document joint[^\n]*?classe actuelle : ([A-G])\b/g)];
+  if (documented.length === 1) current = documented[0][1];
   if (!current && kvs) {
     const v = findKV(kvs, /classe (dpe|estim|[ée]nerg)|^dpe\b/i);
     const m = v && v.match(/\b([A-G])\b/);
@@ -155,6 +158,7 @@ function extractDPE(text, kvs) {
 
 // Avis / verdict : pastille colorée
 const VERDICT_RULES = [
+  { re: /^Avis à confirmer/i, kind: 'warning' },
   { re: /^GO avec n[ée]gociation/i, kind: 'warning' },
   { re: /^(NO GO|PASS)\b/i, kind: 'negative' },
   { re: /^GO\b/i, kind: 'positive' },
@@ -287,7 +291,7 @@ function drawKpiCards(r, kpis, y, { height = 82 } = {}) {
     } else {
       // Valeur absente : tiret bien visible + mention explicite
       r.font('B', 17, C.muted).text('—', x + 12, y + 33, { lineBreak: false });
-      r.font('R', 7.5, C.muted).text('Non communiqué', x + 12, y + 60, { lineBreak: false });
+      r.font('R', 7.5, C.muted).text(c.emptyText || 'Non communiqué', x + 12, y + 60, { lineBreak: false });
     }
   });
   return y + height;
@@ -324,7 +328,7 @@ function drawCover(r, cfg, ctx) {
 
   let vy = drawKpiCards(r, ctx.kpis, y + 26) + 18;
   if (ctx.badge) {
-    vy += r.badge((ctx.badge.coverPrefix || 'Avis : ') + ctx.badge.label, ctx.badge.caption, ctx.badge.kind, { size: 'small', y: vy }) + 12;
+    vy += r.badge((ctx.badge.coverPrefix ?? 'Avis : ') + ctx.badge.label, ctx.badge.caption, ctx.badge.kind, { size: 'small', y: vy }) + 12;
   }
   if (cfg.coverNote) {
     r.font('R', 7.5, C.muted).text(cfg.coverNote, M.left, Math.max(vy, PAGE.height - 112), { width: W, lineGap: 1.5 });
