@@ -148,7 +148,7 @@ function findScenarioTable(lines, section) {
     const validTotal = cols.total === null || (Number.isInteger(cols.total) && cols.total >= 0 && !required.includes(cols.total));
     if (required.every(index => Number.isInteger(index) && index >= 0) &&
         new Set(required).size === required.length && validTotal &&
-        header.cells.length === 4 + (cols.total === null ? 0 : 1)) {
+        header.cells.length >= 4) {
       candidates.push({ headerIndex: i, separatorIndex: i + 1, columns: cols });
     }
   }
@@ -240,22 +240,159 @@ function updateNarrative(lines, protectedIndexes, base, scenarios) {
         }
       }
     }
-    const hasFinancialFigure = MONEY_TOKEN.test(line) || PERCENT_TOKEN.test(line);
-    const mentionsMetric = /\bmarge\b|rentabilit[ée]|co[uû]t\s+total/i.test(line);
-    const declaredTarget = /marge\s+(?:vis[ée]e|minimale acceptable|cible|souhait[ée]e)|rentabilit[ée]\s+(?:vis[ée]e|cible)/i.test(line);
-    const recognizedOutput = [baseCostLabel, baseGrossLabel, baseRateLabel, scenarioCostLabel, scenarioGrossLabel, scenarioRateLabel].some(pattern => pattern.test(line));
-    if (mentionsMetric && hasFinancialFigure && !declaredTarget && !recognizedOutput) verified = false;
     output[i] = line;
   }
   return { lines: output, verified };
+}
+
+// Lit les postes de la section financière, qu'ils soient en liste ou en tableau.
+function collectGroups(lines, financial) {
+  const groups = { costs: [], revenues: [], margin: [] };
+  let current = null;
+  for (let i = financial.start; i < financial.end; i++) {
+    const h = heading(lines[i]);
+    if (h && h.level > 2) { current = category(h.title); continue; }
+    const header = lines[i].includes('|') && i + 1 < financial.end && isSeparatorRow(lines[i + 1]) ? splitPipeRow(lines[i]) : null;
+    if (header) {
+      const names = header.cells.map(normalize);
+      const target = current || (/indicateur/.test(names[0]) ? 'margin' : null);
+      let column = names.findIndex((n, k) => k > 0 && /montant|valeur|resultat/.test(n));
+      if (column < 0) column = 1;
+      for (i += 2; i < financial.end && lines[i].includes('|'); i++) {
+        if (!target || isSeparatorRow(lines[i])) continue;
+        const row = splitPipeRow(lines[i]);
+        if (!row || row.cells.length !== header.cells.length) return { error: 'Ligne de tableau financier illisible.' };
+        const label = stripMarkdown(row.cells[0]);
+        const value = stripMarkdown(row.cells[column]);
+        if (!label || (!value && !row.cells.slice(1).some(c => stripMarkdown(c)))) continue;
+        if (/ajustement|justification/i.test(label)) continue;
+        const edit = (at, text) => { const cells = row.cells.slice(); cells[at] = ' ' + wrapLike(cells[at].trim(), text) + ' '; return row.render(cells); };
+        groups[target].push({ label, value, index: i, replace: text => edit(column, text), relabel: text => edit(0, text) });
+      }
+      i--;
+      continue;
+    }
+    if (!current) continue;
+    if (lines[i].includes('|')) return { error: 'Tableau imbriqué non reconnu dans la section financière.' };
+    if (!/^\s*(?:[-*+•]|\d+[.)])\s+/.test(lines[i])) continue;
+    const item = parseKvLine(lines[i]);
+    if (!item) return { error: 'Ligne financière sans paire libellé/montant lisible.' };
+    if (/ajustement|justification/i.test(item.label)) {
+      if (/[€]|\bEUR\b|euros?\b/i.test(item.value)) return { error: 'Une ligne d’ajustement monétaire exclue du tableau ne peut pas être recalculée sûrement.' };
+      continue;
+    }
+    const m = item.raw;
+    groups[current].push({ ...item, index: i, replace: text => replaceKvValue(item, text), relabel: text => m[1] + text + m[3] + m[4] + m[5] });
+  }
+  return { groups };
+}
+
+const bareLabel = label => normalize(label).replace(/\s*\([^()]*\)\s*$/, '').trim();
+
+// Travaux : estimation détaillée du rapport (matériaux et main-d'œuvre théorique)
+function estimateWorks(lines) {
+  const explicit = re => {
+    for (const line of lines) {
+      const item = parseKvLine(line);
+      if (item && re.test(normalize(item.label))) { const v = parseLineMoney(item.value); if (v) return v.amount; }
+    }
+    return null;
+  };
+  const fromTables = re => {
+    let sum = 0, found = false;
+    for (let i = 0; i + 1 < lines.length; i++) {
+      if (!lines[i].includes('|') || !isSeparatorRow(lines[i + 1])) continue;
+      const names = splitPipeRow(lines[i]).cells.map(normalize);
+      const column = names.findIndex(n => re.test(n));
+      if (column < 0 || !/poste/.test(names[0])) continue;
+      for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
+        const row = splitPipeRow(lines[i]);
+        if (!row || /total/.test(normalize(row.cells[0]))) continue;
+        const v = parseLineMoney(row.cells[column] || '');
+        if (v) { sum += v.amount; found = true; }
+      }
+    }
+    return found ? sum : null;
+  };
+  const materials = explicit(/^(?:total )?materiaux(?: total)?$|^travaux materiaux total$/) ?? fromTables(/materiaux/);
+  const labour = explicit(/^(?:total )?main d.?(?:oe|œ)uvre(?: total| theorique)?$/) ?? fromTables(/main d.?(?:oe|œ)uvre/);
+  return { materials, labour };
+}
+
+const maxPurchase = (amount, fixed, feeRate) => Math.floor((amount - fixed) / (1 + feeRate / 100) + 1e-6);
+
+const FLATTERING_NOTE = 'Le texte initial annonçait un résultat plus favorable que le calcul.';
+const SENTENCES = /(?<=[.!?;])\s+/;
+const LINE_PREFIX = /^\s*(?:>\s*|(?:[-*+•]|\d+[.)])\s+)?(?:[🟢🟡🔴🟠]\s*)?/u;
+const CONDITIONAL = /\bsi\b|\bs['’]il|en cas|au[- ]del[àa]|seuil|vis[ée]e?\b|minimale|cible|objectif|souhait/i;
+const moneyValues = text => [...text.matchAll(new RegExp(MONEY_TOKEN.source, 'gi'))].map(m => parseMoney(m[0], true)?.amount).filter(v => v != null);
+const percentValues = text => [...text.matchAll(/([−-]?\d+(?:[,.]\d+)?)\s*%/g)].map(m => Number(m[1].replace('−', '-').replace(',', '.')));
+
+// Toute phrase qui donne une marge ou une rentabilité doit reprendre le calcul commun
+function alignSentences(lines, protectedIndexes, facts) {
+  let verified = true;
+  const summary = `Marge brute prévisionnelle : ${money(facts.margin)} pour un coût total de ${money(facts.cost)} et une revente estimée de ${money(facts.revenue)} (rentabilité ${percent(facts.rate)}).`;
+  const economic = facts.economic;
+  let summarized = false;
+  const output = lines.map((line, i) => {
+    if (protectedIndexes.has(i) || line.includes('|') || /^\s*#/.test(line)) return line;
+    const prefix = line.match(LINE_PREFIX)[0];
+    let changed = false;
+    const kept = [];
+    for (const sentence of line.slice(prefix.length).split(SENTENCES)) {
+      if (economic && economic.margin > 0 && /main[- ]d.{0,2}(?:oe|œ)uvre/i.test(sentence) &&
+          /(?:pas|non|plus|peu)\s+(?:\S+\s+)?rentable|à perte|déficitaire|marge (?:serait )?négative|ne serait (?:pas|plus) viable/i.test(sentence)) {
+        kept.push(`Avec la main-d’œuvre théorique (${money(economic.labour)}) valorisée, la marge resterait positive : ${money(economic.margin)} (${percent(economic.rate)} des coûts) ; la rentabilité affichée est une rentabilité de trésorerie.`);
+        changed = true;
+        continue;
+      }
+      const amounts = moneyValues(sentence);
+      const rates = percentValues(sentence);
+      const result = /\bmarge\b|rentabilit[ée]|b[ée]n[ée]fice|plus[- ]value nette/i.test(sentence);
+      const cost = /co[uû]t\s+(?:total|de l['’]op[ée]ration)/i.test(sentence);
+      if ((!result && !cost) || (!amounts.length && !rates.length)) { kept.push(sentence); continue; }
+      const scenario = facts.scenarios.filter(s => amounts.some(v => Math.abs(v - s.purchase) < 0.5));
+      const near = (list, value, gap) => list.some(v => Math.abs(v - value) <= gap);
+      const pool = scenario.length === 1 && scenario[0].purchase !== facts.purchase
+        ? { money: [scenario[0].purchase, scenario[0].cost, scenario[0].margin, facts.revenue], rates: [scenario[0].rate] }
+        : { money: [facts.cost, facts.margin, facts.revenue, facts.purchase, ...facts.amounts], rates: [facts.rate, ...facts.percents] };
+      if (CONDITIONAL.test(sentence) || /main[- ]d.{0,2}(?:oe|œ)uvre|revente (?:à|de) /i.test(sentence)) {
+        pool.money.push(...facts.references.money);
+        pool.rates.push(...facts.references.rates);
+      }
+      if (amounts.every(v => near(pool.money, v, 0.5)) && rates.every(v => near(pool.rates, v, 0.55))) { kept.push(sentence); continue; }
+      if (CONDITIONAL.test(sentence)) { verified = false; kept.push(sentence); continue; }
+      changed = true;
+      const unknownAmounts = amounts.filter(v => !near(pool.money, v, 0.5));
+      const flattering = rates.some(v => v > facts.rate + 0.55) || unknownAmounts.some(v => (result ? v > facts.margin : v < facts.cost));
+      if (!summarized) kept.push(summary);
+      summarized = true;
+      // Annonce plus favorable que le calcul : corrigée, mais l’avis reste à confirmer
+      if (flattering && !kept.includes(FLATTERING_NOTE)) kept.push(FLATTERING_NOTE);
+    }
+    return changed ? prefix + kept.join(' ') : line;
+  });
+  return { lines: output, verified };
+}
+
+const BLOCK_TITLE = 'Repères calculés';
+
+function removeBlock(markdown) {
+  const lines = markdown.split('\n');
+  const start = lines.findIndex(l => l.trim() === '### ' + BLOCK_TITLE);
+  if (start < 0) return markdown;
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,3}\s/.test(lines[end])) end++;
+  lines.splice(start, end - start);
+  return lines.join('\n');
 }
 
 function incomplete(original, reason) {
   return { analysis: original, complete: false, reason };
 }
 
-function recalculateMerchantFinancials(markdown) {
-  const original = String(markdown == null ? '' : markdown);
+function recalculateMerchantFinancials(markdown, { prix_demande, prix_revente_vise } = {}) {
+  const original = removeBlock(String(markdown == null ? '' : markdown));
   if (!original.trim()) return incomplete(original, 'Analyse Markdown absente.');
   const lines = original.split('\n');
   const allSections = sections(lines);
@@ -266,26 +403,9 @@ function recalculateMerchantFinancials(markdown) {
     return incomplete(original, 'Section financière ou section de scénarios absente ou ambiguë.');
   }
 
-  const groups = { costs: [], revenues: [], margin: [] };
-  let current = null;
   const financial = financeSections[0];
-  for (let i = financial.start; i < financial.end; i++) {
-    const h = heading(lines[i]);
-    if (h && h.level > 2) {
-      current = category(h.title);
-      continue;
-    }
-    if (!current) continue;
-    if (lines[i].trim().includes('|')) return incomplete(original, 'Tableau imbriqué non reconnu dans la section financière.');
-    if (!/^\s*(?:[-*+•]|\d+[.)])\s+/.test(lines[i])) continue;
-    const item = parseKvLine(lines[i]);
-    if (!item) return incomplete(original, 'Ligne financière sans paire libellé/montant lisible.');
-    if (/ajustement|justification/i.test(item.label)) {
-      if (/[€]|\bEUR\b|euros?\b/i.test(item.value)) return incomplete(original, 'Une ligne d’ajustement monétaire exclue du tableau ne peut pas être recalculée sûrement.');
-      continue;
-    }
-    groups[current].push({ ...item, index: i });
-  }
+  const { groups, error } = collectGroups(lines, financial);
+  if (error) return incomplete(original, error);
 
   const isTotal = label => /^(?:sous[- ]?total|total|budget total|cout total)\b/i.test(normalize(label));
   const costTotals = groups.costs.filter(item => isTotal(item.label));
@@ -302,16 +422,21 @@ function recalculateMerchantFinancials(markdown) {
     if (!parsed || parsed.amount < 0) return incomplete(original, 'Montant de coût absent, négatif ou ambigu.');
     parsedCosts.push({ ...item, amount: parsed.amount });
   }
-  const purchases = parsedCosts.filter(item => /^prix d.?achat$|^prix achat$/i.test(normalize(item.label)));
+  const purchases = parsedCosts.filter(item => /^prix d.?achat$|^prix achat$/.test(bareLabel(item.label)));
   if (purchases.length !== 1 || purchases[0].amount <= 0) return incomplete(original, 'Prix d’achat de référence absent ou ambigu.');
   const purchase = purchases[0];
   const variableFees = [];
+  const percentFixed = [];
   for (const item of parsedCosts) {
-    const isNotary = /notaire/i.test(item.label);
-    const rateMatch = item.label.match(isNotary ? /(\d+(?:[,.]\d+)?)\s*%/ : /\((\d+(?:[,.]\d+)?)\s*%\)/);
+    const isNotary = /notaire|frais d.?acquisition/i.test(item.label);
+    const rateMatch = item.label.match(isNotary ? /(\d+(?:[,.]\d+)?)\s*%/ : /\(\s*(\d+(?:[,.]\d+)?)\s*%[^()]*\)/);
     if (!rateMatch) continue;
-    if (!isNotary) return incomplete(original, 'Frais indexé sur un pourcentage non pris en charge.');
     const rate = Number(rateMatch[1].replace(',', '.'));
+    if (!isNotary) {
+      if (!/commercialisation|honoraire|agence/i.test(item.label)) return incomplete(original, 'Frais indexé sur un pourcentage non pris en charge.');
+      percentFixed.push({ item, rate });
+      continue;
+    }
     const expected = Math.round(purchase.amount * rate / 100);
     if (!Number.isFinite(rate) || Math.abs(expected - item.amount) > 1) return incomplete(original, 'Le pourcentage des frais notariés ne concorde pas avec le prix d’achat.');
     variableFees.push({ item, rate });
@@ -319,9 +444,11 @@ function recalculateMerchantFinancials(markdown) {
   if (variableFees.length !== 1) return incomplete(original, 'La base explicite des frais notariés en % manque ou est ambiguë.');
 
   const alternative = /prudent|realiste|optimiste|pessimiste|\b(?:bas|haut|haute|basse)\b/;
-  let retained = revenueItems;
-  if (revenueItems.filter(item => alternative.test(normalize(item.label))).length > 1) {
-    retained = revenueItems.filter(item => /realiste/.test(normalize(item.label)));
+  // La revente visée par l'utilisateur n'est pas additionnée à l'estimation du rapport
+  const estimated = revenueItems.filter(item => !/\bvisee?\b|objectif|saisie?\b/.test(normalize(item.label)));
+  let retained = estimated.length ? estimated : revenueItems;
+  if (retained.filter(item => alternative.test(normalize(item.label))).length > 1) {
+    retained = retained.filter(item => /realiste/.test(normalize(item.label)));
     if (retained.length !== 1) return incomplete(original, 'Plusieurs hypothèses de revente sans hypothèse réaliste unique.');
   }
   const parsedRevenues = [];
@@ -336,7 +463,10 @@ function recalculateMerchantFinancials(markdown) {
 
   const grossRows = groups.margin.filter(item => /^marge brute\b/i.test(normalize(item.label)));
   const rateRows = groups.margin.filter(item => /^(?:taux de )?rentabilite\b/i.test(normalize(item.label)));
-  if (grossRows.length !== 1 || rateRows.length !== 1 || groups.margin.length !== 2) return incomplete(original, 'Marge brute et taux de rentabilité non identifiables sans ambiguïté.');
+  const otherRows = groups.margin.filter(item => !grossRows.includes(item) && !rateRows.includes(item));
+  const knownOther = item => /cout total|total des couts/.test(normalize(item.label)) ||
+    (/revente|revenu|chiffre d.affaires/.test(normalize(item.label)) && parseLineMoney(item.value)?.amount === totalRevenue);
+  if (grossRows.length !== 1 || rateRows.length !== 1 || !otherRows.every(knownOther)) return incomplete(original, 'Marge brute et taux de rentabilité non identifiables sans ambiguïté.');
   const grossMargin = totalRevenue - totalCost;
   const baseRate = 100 * grossMargin / totalCost;
 
@@ -348,11 +478,15 @@ function recalculateMerchantFinancials(markdown) {
     .reduce((sum, item) => sum + item.amount, 0);
   const edits = new Map();
   const scenarioResults = [];
-  const putLine = (index, item, value) => edits.set(index, replaceKvValue(item, money(value)));
+  const putLine = (index, item, value) => edits.set(index, item.replace(money(value)));
   putLine(costTotals[0].index, costTotals[0], totalCost);
   if (revenueTotals.length) putLine(revenueTotals[0].index, revenueTotals[0], totalRevenue);
   putLine(grossRows[0].index, grossRows[0], grossMargin);
-  edits.set(rateRows[0].index, replaceKvValue(rateRows[0], percent(baseRate)));
+  edits.set(rateRows[0].index, rateRows[0].replace(percent(baseRate)));
+  otherRows.filter(item => /cout/.test(normalize(item.label))).forEach(item => putLine(item.index, item, totalCost));
+  // Pourcentage contredisant le montant : le montant est une hypothèse forfaitaire
+  const forfaits = percentFixed.filter(({ item, rate }) => Math.abs(totalRevenue * rate / 100 - item.amount) > 1);
+  forfaits.forEach(({ item }) => edits.set(item.index, item.relabel(item.label.replace(/\s*\([^()]*%[^()]*\)/, '') + ' (forfait)')));
 
   for (const scenario of scenarioTable.rows) {
     const cols = scenarioTable.columns;
@@ -364,29 +498,121 @@ function recalculateMerchantFinancials(markdown) {
     const scenarioRate = 100 * scenarioMargin / scenarioCost;
     scenarioResults.push({ label: stripMarkdown(scenario.row.cells[cols.scenario]), purchase: scenarioPurchase, cost: scenarioCost, margin: scenarioMargin, rate: scenarioRate });
     const cells = scenario.row.cells.slice();
+    const header = splitPipeRow(lines[scenarioTable.headerIndex]).cells.map(normalize);
+    const used = Object.values(cols).filter(c => c !== null);
+    for (let column = 0; column < cells.length; column++) {
+      if (used.includes(column) || !/[€]|\bEUR\b|euros?\b/i.test(cells[column])) continue;
+      if (/notaire|frais d.?acquisition/.test(header[column])) {
+        cells[column] = ' ' + wrapLike(cells[column].trim(), money(scenarioPurchase * variableFees[0].rate / 100)) + ' ';
+      } else {
+        const value = parseLineMoney(cells[column]);
+        if (!value || !parsedCosts.some(item => Math.abs(item.amount - value.amount) < 1)) return incomplete(original, 'Colonne de scénario non recalculable.');
+      }
+    }
+    // Un intitulé qui annonce un taux faux (« marge minimale ~15 % ») perd cette annonce
+    const announced = stripMarkdown(cells[cols.scenario]).match(/(\d+(?:[,.]\d+)?)\s*%/);
+    if (announced && Math.abs(Number(announced[1].replace(',', '.')) - scenarioRate) > 1) {
+      cells[cols.scenario] = ' ' + cells[cols.scenario].trim().replace(/\s*\([^()]*%[^()]*\)/, '').replace(/\s*[—–:-]?\s*(?:marge|rentabilit[ée])?[^|—–()]*?~?\s*\d+(?:[,.]\d+)?\s*%/i, '') + ' ';
+    }
     for (const [column, value] of [[cols.total, scenarioCost], [cols.gross, scenarioMargin], [cols.rate, scenarioRate]]) {
       if (column !== null) cells[column] = wrapLike(cells[column], column === cols.rate ? percent(value) : money(value));
     }
     edits.set(scenario.index, scenario.row.render(cells));
   }
 
+  const fee = variableFees[0].rate;
+  const estimate = estimateWorks(lines);
+  const sumOf = re => parsedCosts.filter(item => re.test(normalize(item.label))).reduce((t, item) => t + item.amount, 0);
+  const materialsRetained = sumOf(/materiaux|^travaux$|budget travaux|^travaux (?!main)/);
+  const labourPaid = sumOf(/main d.?(?:oe|œ)uvre/);
+  const works = {
+    materialsEstimate: estimate.materials,
+    labourTheoretical: estimate.labour,
+    totalWithLabour: estimate.materials != null && estimate.labour != null ? estimate.materials + estimate.labour : null,
+    materialsRetained,
+    labourPaid,
+    retained: materialsRetained + labourPaid,
+    reserve: estimate.materials != null && materialsRetained ? materialsRetained - estimate.materials : null
+  };
+  let economic = null;
+  if (!labourPaid && estimate.labour > 0) {
+    const cost = totalCost + estimate.labour;
+    economic = { labour: estimate.labour, cost, margin: totalRevenue - cost, rate: 100 * (totalRevenue - cost) / cost };
+  }
+  const targetRevenue = Number(prix_revente_vise) > 0 && Math.abs(Number(prix_revente_vise) - totalRevenue) >= 1 ? Number(prix_revente_vise) : null;
+  const target = targetRevenue ? { revenue: targetRevenue, margin: targetRevenue - totalCost, rate: 100 * (targetRevenue - totalCost) / totalCost } : null;
+  const thresholds = [
+    { label: 'Achat maximum pour 15 % de rentabilité', purchase: maxPurchase(totalRevenue / 1.15, fixedCosts, fee) },
+    { label: 'Achat maximum pour 20 % de rentabilité', purchase: maxPurchase(totalRevenue / 1.2, fixedCosts, fee) },
+    { label: 'Achat maximum pour 30 000 € de marge', purchase: maxPurchase(totalRevenue - 30000, fixedCosts, fee) }
+  ].filter(t => t.purchase > 0);
+
   const protectedIndexes = new Set();
-  for (let i = financial.start; i < financial.end; i++) protectedIndexes.add(i);
+  for (let i = financial.start; i < financial.end; i++) if (!/^\s*(?:[-*+•]\s+)?(?:\*\*)?(?:Fourchette|Financement|Honoraires et|Travaux\s*:)/i.test(lines[i])) protectedIndexes.add(i);
+  edits.forEach((_, i) => protectedIndexes.add(i));
   protectedIndexes.add(scenarioTable.headerIndex);
   protectedIndexes.add(scenarioTable.separatorIndex);
   scenarioTable.rows.forEach(row => protectedIndexes.add(row.index));
-  const narrative = updateNarrative(lines, protectedIndexes, { cost: totalCost, margin: grossMargin, rate: baseRate }, scenarioResults);
-  const updated = narrative.lines.map((line, index) => edits.has(index) ? edits.get(index) : line).join('\n');
+
+  const source = lines.slice();
+  // Phrase approximative sur le prix plafond : remplacée par les seuils calculés
+  for (let i = scenarioSection.start; i < scenarioSection.end; i++) {
+    if (protectedIndexes.has(i)) continue;
+    source[i] = source[i].split(SENTENCES).filter(t => !(/au[- ]del[àa] d/i.test(t) && moneyValues(t).length)).join(' ');
+  }
+  // Commercialisation / honoraires : on retire les pourcentages contredisant les forfaits
+  if (forfaits.length) {
+    const amounts = forfaits.map(({ item }) => `${bareLabel(item.label)} ${money(item.amount)}`).join(', ');
+    for (let i = 0; i < source.length; i++) {
+      if (protectedIndexes.has(i) || source[i].includes('|') || !/commercialisation/i.test(source[i]) || !/\d\s*%/.test(source[i]) || /notaire/i.test(source[i])) continue;
+      const prefix = source[i].match(LINE_PREFIX)[0];
+      source[i] = `${prefix}Honoraires et commercialisation : hypothèse forfaitaire (${amounts}), montant fixe non calculé en pourcentage, à confirmer.`;
+    }
+  }
+
+  const narrative = updateNarrative(source, protectedIndexes, { cost: totalCost, margin: grossMargin, rate: baseRate }, scenarioResults);
+  const works_ = Object.values(works).filter(v => typeof v === 'number');
+  const aligned = alignSentences(narrative.lines, protectedIndexes, {
+    cost: totalCost, margin: grossMargin, rate: baseRate, revenue: totalRevenue, purchase: purchase.amount,
+    scenarios: scenarioResults, economic,
+    amounts: [...parsedCosts.map(i => i.amount), ...works_, Number(prix_demande) || purchase.amount],
+    percents: [...variableFees, ...percentFixed].map(v => v.rate),
+    references: {
+      money: [30000, ...thresholds.map(t => t.purchase), ...scenarioResults.flatMap(r => [r.purchase, r.cost, r.margin]),
+        ...(economic ? [economic.margin, economic.cost] : []), ...(target ? [target.revenue, target.margin] : [])],
+      rates: [15, 20, ...scenarioResults.map(r => r.rate), ...(economic ? [economic.rate] : []), ...(target ? [target.rate] : [])]
+    }
+  });
+
+  const output = aligned.lines.map((line, index) => edits.has(index) ? edits.get(index) : line);
+  const block = ['### ' + BLOCK_TITLE, '',
+    ...thresholds.map(t => `- ${t.label} : ${money(t.purchase)}`), ''];
+  const notes = [];
+  if (target) notes.push(`- Avec la revente visée saisie (${money(target.revenue)}) au lieu de l’estimation du rapport (${money(totalRevenue)}) : marge brute ${money(target.margin)}, rentabilité ${percent(target.rate)}.`);
+  if (economic) notes.push(`- Trésorerie : la main-d’œuvre n’est pas payée (rentabilité ${percent(baseRate)}). Rentabilité économique, avec la main-d’œuvre théorique de ${money(economic.labour)} : marge ${money(economic.margin)}, soit ${percent(economic.rate)} des coûts.`);
+  if (works.reserve != null) notes.push(`- Travaux : matériaux estimés ${money(works.materialsEstimate)}, enveloppe retenue ${money(works.materialsRetained)}, ${works.reserve >= 0 ? 'réserve' : 'dépassement'} ${money(Math.abs(works.reserve))}.`);
+  notes.push('- Hypothèses maintenues constantes d’un scénario à l’autre : travaux, frais financiers, honoraires et commercialisation. Les frais financiers réels varient avec le montant emprunté : à recalculer avec la banque.');
+  block.push(...notes, '');
+  let at = scenarioSection.end;
+  if (at > 0 && output[at - 1] && output[at - 1].trim()) block.unshift('');
+  output.splice(at, 0, ...block);
+
   return {
-    analysis: updated,
+    analysis: output.join('\n'),
     complete: true,
-    textVerified: narrative.verified,
+    textVerified: narrative.verified && aligned.verified && !output.some(line => line.includes(FLATTERING_NOTE)),
     reason: null,
     purchase: purchase.amount,
+    cost: totalCost,
     revenue: totalRevenue,
     margin: grossMargin,
     rate: baseRate,
-    scenarios: scenarioResults
+    scenarios: scenarioResults,
+    works,
+    economic,
+    target,
+    thresholds,
+    costLabels: parsedCosts.map(item => item.label)
   };
 }
 

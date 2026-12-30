@@ -13,6 +13,25 @@ const {
 } = require('./core');
 
 function extractKPIs(ctx) {
+  const finance = ctx.data.finance;
+  if (finance && finance.complete) return verifiedKPIs(ctx.data, finance);
+  return fallbackKPIs(ctx);
+}
+
+// Chiffres de couverture : uniquement le calcul commun (même objet que les tableaux)
+function verifiedKPIs(data, finance) {
+  const works = finance.works;
+  const vise = Number(data.prix_revente_vise) > 0 ? 'Visé : ' + fmtEUR(Number(data.prix_revente_vise)) : null;
+  return [
+    { label: 'Prix d’achat', value: fmtEUR(finance.purchase) },
+    { label: works.labourPaid ? 'Travaux retenus' : 'Matériaux retenus', value: works.retained ? fmtEUR(works.retained) : null,
+      sub: works.materialsEstimate != null ? 'Estimé : ' + fmtEUR(works.materialsEstimate) : null, emptyText: 'Voir le détail' },
+    { label: 'Revente estimée', value: fmtEUR(finance.revenue), sub: vise },
+    { label: 'Marge brute', value: fmtEUR(finance.margin), sub: 'Rentabilité ' + fmtNumber(finance.rate, 1) + ' %', tone: finance.margin < 0 ? 'negative' : 'accent' }
+  ];
+}
+
+function fallbackKPIs(ctx) {
   const { kvs, blocks, data } = ctx;
   const prixKV = findKV(kvs, /^prix (d['’]\s?)?achat\b/i, /propos|max|plafond/i);
   const prix = prixKV || (data.prix_demande ? String(data.prix_demande) + ' €' : null);
@@ -26,7 +45,8 @@ function extractKPIs(ctx) {
   if (!travaux) {
     for (const b of blocks) {
       if (b.type !== 'table' || !/poste/i.test(plainText(b.header[0] || ''))) continue;
-      const tot = b.rows.find(r => /total/i.test(plainText(r[0])));
+      // Jamais un sous-total ni un poste isolé
+      const tot = b.rows.find(r => /^(total|budget total)\b/i.test(plainText(r[0])));
       if (tot) { travaux = plainText(tot[tot.length - 1]); break; }
     }
   }
@@ -34,20 +54,16 @@ function extractKPIs(ctx) {
   const marge = findKV(kvs, /^marge brute|^marge nette|^marge\b/i);
   const renta = findKV(kvs, /rentabilit[ée]|taux de marge/i);
   const margeValue = parseAmount(marge);
-  // Revente et marge viennent du contrôle financier ; sans contrôle, aucune marge n'est mise en avant
-  const finance = data.finance;
-  const verified = !!(finance && finance.complete);
+  // Contrôle financier demandé mais incomplet : aucune marge n'est mise en avant
   const vise = Number(data.prix_revente_vise) > 0 ? 'Visé : ' + fmtEUR(Number(data.prix_revente_vise)) : null;
-  const margeCard = !finance
+  const margeCard = !data.finance
     ? { value: kpiDisplay(marge), sub: renta ? 'Rentabilité ' + cleanText(renta.replace(/\([^)]*\)/g, '').trim()) : null,
         tone: margeValue != null && margeValue < 0 ? 'negative' : 'accent' }
-    : verified
-      ? { value: fmtEUR(finance.margin), sub: 'Rentabilité ' + fmtNumber(finance.rate, 1) + ' %', tone: finance.margin < 0 ? 'negative' : 'accent' }
-      : { value: null, emptyText: 'À vérifier' };
+    : { value: null, emptyText: 'À vérifier' };
   return [
     { label: 'Prix d’achat', value: kpiDisplay(prix) },
     { label: 'Budget travaux estimé', value: kpiDisplay(travaux) },
-    { label: 'Revente estimée', value: verified ? fmtEUR(finance.revenue) : kpiDisplay(revente), sub: vise, emptyText: vise || 'Voir le détail' },
+    { label: 'Revente estimée', value: kpiDisplay(revente), sub: vise, emptyText: vise || 'Voir le détail' },
     { label: 'Marge estimée', ...margeCard }
   ];
 }
@@ -172,6 +188,7 @@ function generateMarchandPDF(data, res) {
       // Sécurité : jamais d'avis favorable sur la couverture si les chiffres ne sont pas vérifiés
       const finance = ctx.data.finance;
       if (v && v.kind !== 'negative' && finance && !(finance.complete && finance.textVerified)) Object.assign(v, { label: 'Avis à confirmer', kind: 'warning' });
+      if (v && v.kind !== 'negative' && finance && finance.complete) v.caption = 'Sous réserve des points à confirmer avant toute offre';
       if (v && /^Avis à confirmer/i.test(v.label)) Object.assign(v, { caption: 'Chiffres à vérifier avant toute décision', coverPrefix: '' });
       return v ? { ...v, section: s } : null;
     },

@@ -32,7 +32,11 @@ const UNVERIFIED_VERDICT = '🟡 Avis à confirmer';
 // Ailleurs que dans la ligne d'avis (synthèse…), un « GO » ne doit pas contredire le verdict retenu
 function alignMentions(lines, index, label) {
   return lines.map((line, i) => i === index || line.includes('🔴') ? line
-    : line.replace(/(?<!NO )(?<![\wÀ-ÿ])GO(?![\wÀ-ÿ])(\s+avec\s+n[ée]gociation)?/g, (found, conditional) => (conditional && label === 'GO avec négociation' ? found : label)));
+    : line.replace(/(?<!NO )(?<![\wÀ-ÿ])GO(?![\wÀ-ÿ])(\s+(?:avec|AVEC|Avec)\s+(?:n[ée]gociation|N[ÉE]GOCIATION|N[ée]gociation))?/g, (found, conditional, offset, text) => {
+      if (conditional && label === 'GO avec négociation') return found;
+      // En début de titre ou de ligne, le libellé garde sa majuscule
+      return /^[\s#>*_\-]*$/.test(text.slice(0, offset)) ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+    }));
 }
 
 function applyVerdict(analysis, check, askingPrice) {
@@ -84,10 +88,61 @@ function applyVerdict(analysis, check, askingPrice) {
   return alignMentions(lines, index, label).join('\n');
 }
 
-function guardMerchantReport(markdown, { prix_demande } = {}) {
-  const source = removeSection(markdown, WARNING_TITLE);
-  const check = recalculateMerchantFinancials(source);
+const RESERVES_TITLE = '### Réserves avant décision';
+const LOT_NOTE = 'Coût des lots : matériaux seuls.';
+
+function removeReserves(markdown) {
+  const lines = String(markdown == null ? '' : markdown).split('\n');
+  const start = lines.findIndex(l => l.trim() === RESERVES_TITLE);
+  if (start < 0) return lines.join('\n');
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,3}\s/.test(lines[end])) end++;
+  // Inverse exact de l’insertion : la ligne vide ajoutée part avec le bloc
+  while (!lines[end - 1].trim()) end--;
+  const from = start > 0 && !lines[start - 1].trim() ? start - 1 : start;
+  lines.splice(from, end - from);
+  return lines.join('\n');
+}
+
+// Quand la main-d'œuvre n'est pas payée, le coût par lot ne couvre que les matériaux
+function labelLotCosts(analysis, works) {
+  if (works.labourPaid || !(works.labourTheoretical > 0) || works.totalWithLabour == null) return analysis;
+  const lines = analysis.split('\n');
+  const header = lines.findIndex(l => /^\s*\|\s*\**Lot\b.*Co[ûu]t travaux/i.test(l));
+  if (header < 0) return analysis;
+  if (!/matériaux seuls/i.test(lines[header])) lines[header] = lines[header].replace(/Co[ûu]t travaux(?: lot)?/i, found => found + ' (matériaux seuls)');
+  if (!analysis.includes(LOT_NOTE)) {
+    let end = header;
+    while (end < lines.length && lines[end].includes('|')) end++;
+    lines.splice(end, 0, '', `${LOT_NOTE} Avec la main-d’œuvre théorique, l’estimation des travaux est de ${euros(works.totalWithLabour)} (matériaux ${euros(works.materialsEstimate)} et main-d’œuvre ${euros(works.labourTheoretical)}).`);
+  }
+  return lines.join('\n');
+}
+
+// Un calcul juste ne prouve pas ses hypothèses : ce qui reste à confirmer accompagne l'avis
+function addReserves(analysis, check) {
+  const has = re => check.costLabels.some(label => re.test(label));
+  const list = [`- Revente de ${euros(check.revenue)} : estimation à étayer par des ventes comparables récentes.`,
+    '- Coûts : montants estimés, à confirmer par des devis et une offre de financement.'];
+  if (/aucun poste « gaz »/.test(analysis)) list.push('- Réparation gaz non chiffrée : elle n’est pas déduite de la marge.');
+  if (!has(/imp[ôo]t|\bTVA\b|fiscal/i)) list.push('- Fiscalité (TVA sur marge, impôt sur les bénéfices) non comprise : la marge affichée est avant impôt.');
+  if (!has(/copropri|fonci|assurance|d[ée]tention|charges/i)) list.push('- Charges de détention (copropriété, taxe foncière, assurance, énergie) non comprises.');
+  const lines = analysis.split('\n');
+  const start = lines.findIndex(l => /^#{1,2}\s.*(recommandation|conclusion|avis|verdict)/i.test(l) && !/v[ée]rifier/i.test(l));
+  if (start < 0) return analysis;
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++;
+  while (!lines[end - 1].trim()) end--;
+  lines.splice(end, 0, '', RESERVES_TITLE, '', ...list);
+  return lines.join('\n');
+}
+
+function guardMerchantReport(markdown, { prix_demande, prix_revente_vise } = {}) {
+  const source = removeReserves(removeSection(markdown, WARNING_TITLE));
+  const check = recalculateMerchantFinancials(source, { prix_demande, prix_revente_vise });
   let analysis = applyVerdict(check.analysis, check, prix_demande);
+
+  if (check.complete) analysis = addReserves(labelLotCosts(analysis, check.works), check);
 
   let warning = null;
   if (!check.complete) {

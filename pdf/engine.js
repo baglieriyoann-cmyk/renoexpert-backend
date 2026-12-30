@@ -441,7 +441,7 @@ class Report {
         const f = k === 0 || model.isTotal[k - 1] ? 'SB' : (i === 0 ? 'M' : 'R');
         const s = k === 0 ? size - 0.5 : size;
         wNat = Math.max(wNat, this.textWidth(t, f, s));
-        for (const word of t.split(/[ —]+/)) wMin = Math.max(wMin, this.textWidth(word, f, s));
+        for (const word of t.split(/[ —]+/)) wMin = Math.max(wMin, this.textWidth(word, 'SB', s));
       });
       nat.push(Math.min(wNat, 260) + pad * 2);
       min.push(Math.max(wMin + pad * 2, 36));
@@ -449,6 +449,9 @@ class Report {
     const sumNat = nat.reduce((a, b) => a + b, 0);
     const sumMin = min.reduce((a, b) => a + b, 0);
     if (sumMin > W) return null;
+    // Six colonnes ou plus avec du texte long : illisible en tableau → fiches
+    const longText = i => i > 0 && !model.numeric[i] && model.bodyText.some(r => (r[i] || '').length > 30);
+    if (model.n >= 6 && model.head.some((_, i) => longText(i))) return null;
     let widths;
     if (sumNat <= W) {
       const extra = W - sumNat;
@@ -462,10 +465,12 @@ class Report {
     return { widths, pad, size };
   }
 
-  _rowHeight(cells, layout, bold) {
+  _rowHeight(cells, layout, bold, rich) {
     let h = 0;
     cells.forEach((t, i) => {
-      h = Math.max(h, this.measure(t, { font: bold ? 'SB' : 'R', size: layout.size, width: layout.widths[i] - layout.pad * 2, lineGap: 1.5 }));
+      const emphasized = rich && rich[i] && rich[i].some(run => run.bold);
+      const font = bold || emphasized ? 'SB' : (i === 0 ? 'M' : 'R');
+      h = Math.max(h, this.measure(t, { font, size: layout.size, width: layout.widths[i] - layout.pad * 2, lineGap: 1.5 }));
     });
     return h + 12;
   }
@@ -476,7 +481,7 @@ class Report {
     for (const s of [9, 8.5, 8, 7.5]) { layout = this._layoutColumns(model, s); if (layout) break; }
     if (!layout) return { model, layout: null, total: this._cardsHeight(model), headPlus2: 120 };
     const headH = this._rowHeight(model.head, { ...layout, size: layout.size - 0.5 }, true);
-    const rowHs = model.bodyText.map((r, i) => this._rowHeight(r, layout, model.isTotal[i]));
+    const rowHs = model.bodyText.map((r, i) => this._rowHeight(r, layout, model.isTotal[i], model.body[i]));
     const total = headH + rowHs.reduce((a, b) => a + b, 0) + 12;
     const headPlus2 = headH + rowHs.slice(0, 2).reduce((a, b) => a + b, 0);
     return { model, layout, headH, rowHs, total, headPlus2 };
@@ -524,6 +529,7 @@ class Report {
         doc.moveTo(M.left, y0).lineTo(M.left + W, y0).lineWidth(total ? 1 : 0.6).strokeColor(C.accent).stroke();
       }
       let x = M.left;
+      let drawn = y0 + rh;
       cells.forEach((runs, i) => {
         const w = layout.widths[i] - layout.pad * 2;
         const align = model.numeric[i] ? 'right' : 'left';
@@ -534,44 +540,66 @@ class Report {
         } else {
           this.richText(runs.length ? runs : [{ text: '' }], { x: x + layout.pad, y: y0 + 6, width: w, size: layout.size, font: i === 0 ? 'M' : 'R', lineGap: 1.5 });
         }
+        // La ligne suivante ne commence jamais avant la fin réelle du texte
+        drawn = Math.max(drawn, doc.y + 4);
         x += layout.widths[i];
       });
-      if (!total) doc.moveTo(M.left, y0 + rh).lineTo(M.left + W, y0 + rh).lineWidth(0.5).strokeColor(C.line).stroke();
-      doc.y = y0 + rh;
+      if (!total) doc.moveTo(M.left, drawn).lineTo(M.left + W, drawn).lineWidth(0.5).strokeColor(C.line).stroke();
+      doc.y = drawn;
     });
     doc.x = M.left;
     doc.y += 12;
   }
 
-  // Repli : trop de colonnes → une fiche par ligne (libellé / valeur)
-  _cardsHeight(model) {
-    let h = 0;
-    for (const r of model.bodyText) {
-      for (let i = 0; i < model.n; i++) h += Math.max(this.measure(r[i] || '—', { size: 9, width: W * 0.62 }), 11) + 5;
-      h += 24;
+  // Repli : trop de colonnes → une fiche par ligne. La 1re cellule sert de titre,
+  // les valeurs courtes sont rangées par trois, les textes longs prennent toute la largeur.
+  _cardFields(model, row) {
+    const third = (W - 48) / 3;
+    const short = [], long = [];
+    for (let i = 1; i < model.n; i++) {
+      const field = { label: model.head[i].toUpperCase(), value: row[i] || '—' };
+      (this.textWidth(field.value, 'M', 9) <= third - 4 ? short : long).push(field);
     }
-    return h;
+    const lines = [];
+    for (let i = 0; i < short.length; i += 3) lines.push({ cells: short.slice(i, i + 3), width: third });
+    for (const field of long) lines.push({ cells: [field], width: W - 24 });
+    for (const line of lines) {
+      line.labelH = Math.max(...line.cells.map(c => this.measure(c.label, { font: 'SB', size: 7, width: line.width - 4, characterSpacing: 0.4 })));
+      line.height = line.labelH + 3 + Math.max(...line.cells.map(c => this.measure(c.value, { font: 'M', size: 9, width: line.width - 4 }))) + 8;
+    }
+    return lines;
+  }
+
+  _cardHeight(model, row) {
+    const title = this.measure(row[0] || '—', { font: 'SB', size: 10.5, width: W - 24 });
+    return 10 + title + 8 + this._cardFields(model, row).reduce((a, l) => a + l.height, 0) + 4;
+  }
+
+  _cardsHeight(model) {
+    return model.bodyText.reduce((a, r) => a + this._cardHeight(model, r) + 8, 6);
   }
 
   _cards(model) {
     const doc = this.doc;
-    const lw = W * 0.3;
     model.bodyText.forEach(r => {
-      let h = 16;
-      for (let i = 0; i < model.n; i++) h += Math.max(this.measure(r[i] || '—', { size: 9, width: W - lw - 28 }), 11) + 5;
+      const h = this._cardHeight(model, r);
       this.ensure(h + 8);
       const y0 = doc.y;
-      doc.roundedRect(M.left, y0, W, h, 4).lineWidth(0.6).strokeColor(C.line).stroke();
-      let y = y0 + 8;
-      for (let i = 0; i < model.n; i++) {
-        const v = r[i] || '—';
-        this.font('SB', 7.5, C.muted).text(model.head[i].toUpperCase(), M.left + 12, y + 1.5, { width: lw - 12, characterSpacing: 0.4 });
-        this.font(i === 0 ? 'SB' : 'R', 9, C.ink).text(v, M.left + lw + 8, y, { width: W - lw - 28 });
-        y += Math.max(this.measure(v, { size: 9, width: W - lw - 28 }), 11) + 5;
+      doc.roundedRect(M.left, y0, W, h, 4).lineWidth(0.75).strokeColor(C.lineStrong).stroke();
+      const title = r[0] || '—';
+      this.font('SB', 10.5, C.slate).text(title, M.left + 12, y0 + 10, { width: W - 24 });
+      let y = y0 + 10 + this.measure(title, { font: 'SB', size: 10.5, width: W - 24 }) + 8;
+      for (const line of this._cardFields(model, r)) {
+        line.cells.forEach((c, k) => {
+          const x = M.left + 12 + k * (line.width + 12);
+          this.font('SB', 7, C.muted).text(c.label, x, y, { width: line.width - 4, characterSpacing: 0.4 });
+          this.font('M', 9, C.ink).text(c.value, x, y + line.labelH + 3, { width: line.width - 4 });
+        });
+        y += line.height;
       }
       doc.y = y0 + h + 8;
+      doc.x = M.left;
     });
-    doc.x = M.left;
     doc.y += 6;
   }
 

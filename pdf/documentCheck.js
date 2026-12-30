@@ -9,7 +9,7 @@ const { reconcileWithDocuments } = require('./reconcile');
 
 const SECTION_TITLE = 'Contrôle des documents';
 
-const EXTRACTION_PROMPT = 'Relève uniquement ce qui est écrit dans les documents ci-dessus, avec l’outil fourni : les DPE (diagnostic de performance énergétique) et les surfaces mesurées (loi Carrez, loi Boutin ou surface habitable totale d’un logement). N’estime rien, ne déduis rien : un champ absent du document reste vide, et une liste reste vide si rien n’est trouvé.';
+const EXTRACTION_PROMPT = 'Relève uniquement ce qui est écrit dans les documents ci-dessus, avec l’outil fourni : les DPE (diagnostic de performance énergétique) les surfaces mesurées (loi Carrez, loi Boutin ou surface habitable totale d’un logement) les contrôles d’assainissement (date de la visite, date du certificat et fin de validité, qui sont trois dates distinctes) et les constats des diagnostics gaz, électricité, amiante, plomb et termites (anomalies avec leur code, matériaux repérés, localisation, état, suite demandée). N’estime rien, ne déduis rien : un champ absent du document reste vide, et une liste reste vide si rien n’est trouvé.';
 
 const text = { type: 'string' };
 const EXTRACTION_TOOL = {
@@ -46,6 +46,31 @@ const EXTRACTION_TOOL = {
           },
           required: ['m2', 'type']
         }
+      },
+      assainissement: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            date_controle: { ...text, description: 'Date de la visite de contrôle, JJ/MM/AAAA' },
+            date_certificat: { ...text, description: 'Date de délivrance du certificat, JJ/MM/AAAA' },
+            valide_jusqu_au: { ...text, description: 'Fin de validité écrite dans le document, JJ/MM/AAAA' },
+            conclusion: { ...text, description: 'Conclusion écrite du contrôle' }
+          }
+        }
+      },
+      diagnostics: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            domaine: { type: 'string', enum: ['gaz', 'electricite', 'amiante', 'plomb', 'termites'] },
+            constat: { ...text, description: 'Constat tel qu’écrit : anomalie et code (A1, A2, DGI) ou matériau repéré et liste' },
+            localisation: text,
+            suite: { ...text, description: 'État et suite demandée par le document' }
+          },
+          required: ['domaine', 'constat']
+        }
       }
     },
     required: ['dpe', 'surfaces']
@@ -79,6 +104,54 @@ const validSurfaces = facts => ((facts && facts.surfaces) || []).filter(s => s &
 const unique = list => [...new Map(list.map(item => [JSON.stringify(item), item])).values()];
 const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
+function sanitationLine(item, now) {
+  let line = '- Contrôle d’assainissement relevé dans le document joint';
+  if (item.date_controle) line += ` — réalisé le ${item.date_controle}`;
+  if (item.date_certificat) line += `, certificat délivré le ${item.date_certificat}`;
+  const end = parseDate(item.valide_jusqu_au);
+  if (end) line += `, validité annoncée jusqu’au ${item.valide_jusqu_au}` + (end < now ? ' (ÉCHUE : ne vaut plus validation actuelle, à faire confirmer)' : '');
+  return line + '.';
+}
+
+const DOMAINS = { gaz: 'Gaz', electricite: 'Électricité', amiante: 'Amiante', plomb: 'Plomb', termites: 'Termites' };
+const sentence = value => String(value || '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim().replace(/[.;]+$/, '');
+function diagnosticLine(d) {
+  return `- Diagnostic ${DOMAINS[d.domaine]} (document joint) : ${[d.constat, d.localisation, d.suite].map(sentence).filter(Boolean).join(' — ')}.`;
+}
+
+// Rapprochement entre ce que disent les documents et les postes réellement chiffrés
+const DERIVED = '- Chiffrage : ';
+const ENERGY_WORKS = /isolation|isolant|chauffage|chaudi[èe]re|pompe [àa] chaleur|radiateur|menuiserie|fen[êe]tre|vitrage|ventilation|\bVMC\b|chauffe-eau|ballon|eau chaude/i;
+const WORKS_TOPIC = { gaz: /\bgaz\b/i, electricite: /[ée]lectri/i };
+
+function workRows(analysis) {
+  const lines = analysis.split('\n');
+  const rows = [];
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!/^\s*\|\s*\**Poste\b.*Mat[ée]riaux/i.test(lines[i])) continue;
+    for (i += 2; i < lines.length && lines[i].includes('|'); i++) {
+      const label = lines[i].split('|').map(c => c.trim()).filter(Boolean)[0] || '';
+      if (!/total/i.test(label)) rows.push(label);
+    }
+  }
+  return rows;
+}
+
+function costingLines(analysis, lines) {
+  const rows = workRows(analysis);
+  if (!rows.length) return [];
+  const out = [];
+  for (const [domain, topic] of Object.entries(WORKS_TOPIC)) {
+    if (!lines.some(l => l.startsWith(`- Diagnostic ${DOMAINS[domain]} `))) continue;
+    if (!rows.some(row => topic.test(row))) out.push(`${DERIVED}aucun poste « ${DOMAINS[domain].toLowerCase()} » dans le tableau des travaux, la réparation n’est pas chiffrée (devis à demander).`);
+  }
+  const current = (lines.join('\n').match(/classe actuelle : ([A-G])\b/) || [])[1];
+  if (current && current > 'A' && !rows.some(row => ENERGY_WORKS.test(row))) {
+    out.push(`${DERIVED}aucun poste d’isolation, de chauffage, d’eau chaude, de menuiseries ou de ventilation n’est chiffré : une amélioration de la classe ${current} n’est pas étayée.`);
+  }
+  return out;
+}
+
 const UNVERIFIED = '- **État documentaire : non vérifié.** Vérifiez le DPE et la surface directement sur les pièces.';
 
 // Ne rapproche que des surfaces de même portée
@@ -96,7 +169,7 @@ function surfaceLines(surfaces, { surface, lots, lotCount }) {
         typed = Number(match[0].m2);
         scope = ` (${match[0].name})`;
       }
-    } else if (surfaces.length === 1) {
+    } else if (Math.max(...surfaces.map(x => x.m2)) - Math.min(...surfaces.map(x => x.m2)) < 0.5) {
       const habitable = lotList.length === 1 ? Number(lotList[0].m2) : 0;
       typed = habitable > 0 ? habitable : Number(surface) > 0 ? Number(surface) : null;
       if (typed && !(habitable > 0)) scope = ' (surface totale saisie)';
@@ -133,11 +206,19 @@ function documentLines(facts, context) {
   if (own.length && !confirmed) lines.push('- DPE : rapprochement à confirmer (plusieurs DPE ou plusieurs lots, aucun n’est retenu d’office).');
   if (own.length) lines.push('- Le DPE décrit le bien avant travaux : la classe après rénovation n’est pas connue.');
 
-  return lines.concat(surfaceLines(surfaces, { ...context, lotCount }));
+  ((facts.assainissement) || []).filter(a => a && (a.date_controle || a.valide_jusqu_au)).forEach(a => lines.push(sanitationLine(a, now)));
+  (facts.diagnostics || []).filter(d => d && DOMAINS[d.domaine] && d.constat).forEach(d => lines.push(diagnosticLine(d)));
+  const compared = surfaceLines(surfaces, { ...context, lotCount });
+  if (compared.some(l => l.includes('Surface à confirmer'))) {
+    compared.push('- Les calculs au m² utilisent la surface saisie. L’inclusion d’une véranda ou d’une annexe dans la surface Carrez n’est pas établie : à confirmer avec les documents de copropriété.');
+  }
+  return lines.concat(compared);
 }
 
 // Met le texte en accord avec la section, puis la replace après la synthèse
-function placeSection(analysis, lines) {
+function placeSection(analysis, previous) {
+  const lines = previous.filter(l => !l.startsWith(DERIVED));
+  lines.push(...costingLines(analysis, lines));
   const fixed = reconcileWithDocuments(analysis, lines.join('\n'));
   const note = '- Les passages du rapport contraires à ces documents ont été remplacés. Le chiffrage énergétique reste à revoir sur la base des pièces.';
   const body = fixed.changed && !lines.includes(note) ? lines.concat(note) : lines;

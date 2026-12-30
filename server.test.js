@@ -10,10 +10,12 @@ const http = require('node:http');
 
 const TOKEN = 'jeton-de-test';
 const ai = { report: '', facts: null };
+const queries = [];
 
 class FakePool {
   on() {}
   async query(sql) {
+    queries.push(sql);
     if (/FROM users WHERE session_token/.test(sql)) return { rows: [{ id: 1, email: 'test@example.com', plan: 'illimite', profil: [] }], rowCount: 1 };
     if (/FROM users u\b/.test(sql)) return { rows: [], rowCount: 0 };
     if (/COUNT\(|AVG\(/.test(sql)) return { rows: [{ total: '0' }], rowCount: 1 };
@@ -109,6 +111,20 @@ test('connexion par formulaire : cookie protégé, pages sans jeton', async () =
 test('les scripts passent par l’en-tête Authorization', async () => {
   const res = await call('/api/admin/prix-caps', { headers: { Authorization: 'Bearer ' + TOKEN } });
   assert.equal(res.status, 200);
+});
+
+test('un jeton de session placé dans l’adresse n’authentifie pas', async () => {
+  assert.equal((await call('/api/auth/me?token=session')).status, 401);
+  assert.notEqual((await call('/api/auth/me', { headers: { Authorization: 'Bearer session' } })).status, 401);
+});
+
+test('ouvrir une page de maintenance ne modifie aucune donnée', async () => {
+  queries.length = 0;
+  for (const path of PAGES.filter(p => /maintenance|backup\/email/.test(p))) {
+    assert.equal((await call(path, { headers: { Authorization: 'Bearer ' + TOKEN } })).status, 200, path);
+  }
+  assert.deepEqual(queries.filter(sql => /^\s*(UPDATE|DELETE|TRUNCATE|INSERT|VACUUM)/i.test(sql)), []);
+  assert.equal((await call('/admin/maintenance/rebuild-projets', { method: 'POST' })).status, 401);
 });
 
 const bearer = { Authorization: 'Bearer session' };

@@ -1031,7 +1031,8 @@ function refuseUrlToken(req, res, next) {
 
 // Middleware pour vérifier l'authentification
 async function requireAuth(req, res, next) {
-  const token = req.headers.authorization?.replace('Bearer ', '') || req.body.token || req.query.token;
+  // Jamais de jeton de session dans l'adresse (journaux, historique)
+  const token = req.headers.authorization?.replace('Bearer ', '') || req.body?.token;
   
   if (!token) {
     return res.status(401).json({ error: 'Non authentifié', code: 'NO_TOKEN' });
@@ -2750,7 +2751,18 @@ Sous le tableau : une phrase de synthèse donnant le prix d'achat maximum au-del
 
 ## Recommandation finale
 🟢 GO / 🟡 GO avec négociation / 🔴 PASS
-[Un seul de ces trois avis, puis la justification. "GO" seul uniquement si le prix demandé est inférieur ou égal au prix de l'offre recommandée ; s'il faut négocier pour atteindre la marge, écris "GO avec négociation".]`,
+[Un seul de ces trois avis, puis la justification. "GO" seul uniquement si le prix demandé est inférieur ou égal au prix de l'offre recommandée ; s'il faut négocier pour atteindre la marge, écris "GO avec négociation".]
+
+RÈGLES DE FIABILITÉ (OBLIGATOIRES, sur tout le rapport) :
+- Chiffres : toute marge ou rentabilité citée hors tableaux reprend exactement celles du tableau financier. Ne cite pas de montant approximatif. Rentabilité = marge brute / coût total.
+- Commercialisation et honoraires : montants forfaitaires. N'écris aucun pourcentage à leur sujet.
+- Frais financiers : précise qu'ils sont maintenus constants entre les scénarios.
+- Main-d'œuvre non payée : distingue la rentabilité de trésorerie de la rentabilité économique ; ne dis jamais qu'une marge positive serait négative.
+- DPE : la classe actuelle est celle du document (avec sa date). Toute classe après travaux est un "objectif non vérifié", sauf si le programme chiffré correspond exactement à un scénario du DPE (mêmes travaux, pompe à chaleur comprise le cas échéant).
+- Surfaces : ne remplace pas la surface saisie par la surface d'un document ; indique l'origine de chacune et ne suppose pas qu'une véranda est comprise dans la surface Carrez.
+- Diagnostics : cite la source de chaque constat et distingue défaut documenté, intervention recommandée et estimation de travaux. Une anomalie électrique n'impose pas à elle seule le remplacement complet du tableau.
+- Contrôle daté dont la validité est échue (assainissement, etc.) : indique l'échéance et le besoin de confirmation.
+- Photos : ne conclus jamais à une structure saine ou à l'absence de désordre ; écris "non vérifié".`,
 
   // Prompt Express : ultra-court, résultat en 30 secondes
   express: `Tu es un expert bâtiment français. Analyse cette photo et réponds UNIQUEMENT avec ce format exact (5 lignes max) :
@@ -3661,7 +3673,8 @@ Pour le prix de REVENTE après travaux, base-toi sur les données DVF ci-dessus.
     const checked = documentsFiles.length
       ? documentCheck.addDocumentSection(rawAnalysis, facts, { surface, lots, documentCount: documentsFiles.length })
       : rawAnalysis;
-    const { analysis, check } = guardMerchantReport(checked, { prix_demande });
+    const prix_revente_vise = lots.reduce((total, lot) => total + (parseFloat(lot.revente) || 0), 0);
+    const { analysis, check } = guardMerchantReport(checked, { prix_demande, prix_revente_vise });
     if (!check.complete) console.warn('Contrôle financier marchand incomplet :', check.reason);
     await incrementAnalysesCounter(req.user.id, getModeFromReq(req), req.creditCost || 0);
     const frais_notaire_mb_3pct = Math.round(parseFloat(prix_demande) * 0.03);
@@ -5244,7 +5257,22 @@ app.get('/admin/backup', adminAuth.requirePage, async (req, res) => {
 });
 
 // Endpoint pour déclencher manuellement un backup PAR EMAIL (protégé par ADMIN_TOKEN)
-app.get('/admin/backup/email', adminAuth.requirePage, async (req, res) => {
+// Une action qui envoie, modifie ou supprime n'est jamais déclenchée par un simple GET
+const actionPage = (action, label, warning) => `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${label}</title>
+<style>body{font-family:Arial,sans-serif;max-width:520px;margin:60px auto;padding:0 16px}button{padding:12px 20px;border:0;border-radius:8px;background:#c0392b;color:#fff;font-weight:700;cursor:pointer}</style></head>
+<body><h1>${label}</h1><p>${warning}</p><form method="POST" action="${action}"><button>Confirmer</button></form><p><a href="/admin/maintenance">← Retour</a></p></body></html>`;
+const ADMIN_ACTIONS = {
+  '/admin/backup/email': ['Envoyer la sauvegarde par e-mail', 'Un export de la base sera envoyé à l’adresse de notification.'],
+  '/admin/maintenance/run': ['Lancer le nettoyage de la base', 'Réécrit les analyses, lance VACUUM FULL et supprime les demandes de mot de passe expirées.'],
+  '/admin/maintenance/clean-old-projects': ['Supprimer les vieux projets', 'Supprime définitivement les projets de plus de 6 mois sans bien associé.'],
+  '/admin/maintenance/fix-toast': ['Nettoyer le TOAST', 'Réécrit toutes les analyses puis lance VACUUM FULL.'],
+  '/admin/maintenance/rebuild-projets': ['Reconstruire la table projets', 'Vide la table projets puis réinsère les lignes. Faites une sauvegarde avant.']
+};
+for (const [path, [label, warning]] of Object.entries(ADMIN_ACTIONS)) {
+  app.get(path, adminAuth.requirePage, (req, res) => res.send(actionPage(path, label, warning)));
+}
+
+app.post('/admin/backup/email', adminAuth.requirePage, async (req, res) => {
   try {
     const backup = await generateBackup(false); // version LÉGÈRE sans photos (email)
     const sent = await sendBackupEmail(backup);
@@ -5288,8 +5316,21 @@ setTimeout(checkAndRunDailyBackup, 30 * 1000);
 // MAINTENANCE BASE DE DONNÉES (admin uniquement)
 // ============================================================
 
+// Statistiques en lecture seule
 app.get('/admin/maintenance', adminAuth.requirePage, async (req, res) => {
+  try {
+    const counts = await pool.query(`SELECT (SELECT COUNT(*) FROM users) AS nb_users, (SELECT COUNT(*) FROM projets) AS nb_projets`);
+    const links = Object.entries(ADMIN_ACTIONS).map(([path, [label]]) => `<li><a href="${path}">${label}</a></li>`).join('');
+    res.send(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Maintenance</title></head><body style="font-family:Arial,sans-serif;max-width:640px;margin:40px auto">
+    <h1>Maintenance RénoExpert</h1><p>Utilisateurs : <strong>${counts.rows[0].nb_users}</strong> · Projets : <strong>${counts.rows[0].nb_projets}</strong></p>
+    <p>Aucune action n’est lancée en ouvrant une page : chacune demande une confirmation.</p><ul>${links}</ul></body></html>`);
+  } catch (error) {
+    console.error('Erreur maintenance:', error);
+    res.status(500).send('Erreur : ' + error.message);
+  }
+});
 
+app.post('/admin/maintenance/run', adminAuth.requirePage, async (req, res) => {
   try {
     // 1. Taille de chaque table
     const sizes = await pool.query(`
@@ -5366,8 +5407,7 @@ app.get('/admin/maintenance', adminAuth.requirePage, async (req, res) => {
       <h2>🗑️ Nettoyage optionnel</h2>
       <p>Si tu veux supprimer les projets de plus de 6 mois (sans bien associé), clique :</p>
       <a href="/admin/maintenance/clean-old-projects"
-         style="display:inline-block;padding:10px 20px;background:#c0392b;color:white;border-radius:8px;text-decoration:none;font-weight:700"
-         onclick="return confirm('Supprimer les vieux projets sans bien associé ? Action irréversible.')">
+         style="display:inline-block;padding:10px 20px;background:#c0392b;color:white;border-radius:8px;text-decoration:none;font-weight:700">
         🗑️ Supprimer projets +6 mois sans bien
       </a>
     </div>
@@ -5380,7 +5420,7 @@ app.get('/admin/maintenance', adminAuth.requirePage, async (req, res) => {
   }
 });
 
-app.get('/admin/maintenance/clean-old-projects', adminAuth.requirePage, async (req, res) => {
+app.post('/admin/maintenance/clean-old-projects', adminAuth.requirePage, async (req, res) => {
   try {
     const result = await pool.query(
       'DELETE FROM projets WHERE created_at < NOW() - INTERVAL \'6 months\' AND bien_id IS NULL'
@@ -5393,7 +5433,7 @@ app.get('/admin/maintenance/clean-old-projects', adminAuth.requirePage, async (r
   }
 });
 
-app.get('/admin/maintenance/fix-toast', adminAuth.requirePage, async (req, res) => {
+app.post('/admin/maintenance/fix-toast', adminAuth.requirePage, async (req, res) => {
   try {
     // Réécriture de toutes les analyses pour marquer l'ancien TOAST comme mort
     await pool.query('UPDATE projets SET analysis = analysis');
@@ -5437,7 +5477,7 @@ app.get('/admin/maintenance/fix-toast', adminAuth.requirePage, async (req, res) 
 
 // Reconstruit la table projets proprement : sauvegarde → TRUNCATE → réinsertion
 // Libère le TOAST gonflé que VACUUM FULL ne peut pas nettoyer à cause du pool
-app.get('/admin/maintenance/rebuild-projets', adminAuth.requirePage, async (req, res) => {
+app.post('/admin/maintenance/rebuild-projets', adminAuth.requirePage, async (req, res) => {
   const client = await pool.connect();
   try {
     const avant = await client.query(`SELECT pg_size_pretty(pg_total_relation_size('projets')) as taille`);

@@ -24,8 +24,32 @@ const GOALS = [
 // Sans indicateur « i » : la classe est toujours une majuscule
 const CLAIMS = [
   /(?:\bDPE\b|[Cc]lass[ée]e?(?:\s+(?:actuelle|énergétique|énergie|estimée|DPE))*|[ÉEé]tiquette(?:\s+énergie)?)\s*(?:\*\*)?\s*(?:actuel(?:le)?\s*)?(?:est\s+|de\s+|en\s+|[:=]\s*)?(?:\*\*)?\s*(?:classe\s+)?(?:\*\*)?([A-G])(?![\wÀ-ÿ'’])/g,
-  /(?<![\wÀ-ÿ])([A-G])\s*(?:→|->|=>|➜)\s*[A-G](?![\wÀ-ÿ'’])/g
+  /(?<![\wÀ-ÿ])([A-G])\s*(?:→|->|=>|➜)\s*[A-G](?![\wÀ-ÿ'’])/g,
+  /(?:[Pp]erformance|[Bb]ilan)\s+énergétique\s*(?:\*\*)?\s*(?::|=|est\s+(?:de\s+)?|de\s+|en\s+)\s*(?:\*\*)?(?:classe\s+|lettre\s+)?([A-G])(?![\wÀ-ÿ'’])/g,
+  /[Cc]lass[ée]e?\s+(?:en\s+)?(?:catégorie|lettre)\s+([A-G])(?![\wÀ-ÿ'’])/g
 ];
+
+const RETAINED_SURFACE = /surface(?:\s+(?:habitable|Carrez|totale))?\s+retenue\s*(?:est\s+de\s+|de\s+|:\s*)?(\d+(?:,\d+)?)\s*m²/gi;
+const UNPROVEN = 'objectif non vérifié';
+
+// Une classe meilleure que celle du document n'est qu'un objectif tant qu'aucun calcul ne la prouve
+function labelGoals(sentence, current) {
+  if (!/\bDPE\b|[ée]nerg|[ée]tiquette|class|rénov/i.test(sentence) || /interdi|loi |réglement|location/i.test(sentence) || sentence.includes(UNPROVEN)) return sentence;
+  const better = letter => letter < current;
+  let text = sentence.replace(/DPE(?:\s+après\s+travaux)?\s+amélioré/gi, 'DPE après travaux à calculer');
+  text = text.replace(/(?<![\wÀ-ÿ])([A-G])\s*(?:→|->|=>|➜)\s*([A-G])(?![\wÀ-ÿ'’])/g,
+    (found, from, to) => (better(to) ? `${from} actuel → ${to}, ${UNPROVEN}` : found));
+  if (text.includes(UNPROVEN)) return text;
+  const target = /((?:[Cc]lasses?|DPE)\s*:?\s*|(?:vers|en)\s+(?:(?:la\s+)?classe\s+)?)([A-C])((?:\s+ou\s+[A-C])?)(?![\wÀ-ÿ'’])/;
+  const m = text.match(target);
+  if (!m || !better(m[2])) return text;
+  if (/lève|garanti|assure|sécurise|valoris|permettra|passera|sera (?:classé|en)/i.test(text) && !/€|\|/.test(text)) {
+    return `Le passage en classe ${m[2]} reste un ${UNPROVEN} : aucun calcul ne porte sur le programme de travaux chiffré.`;
+  }
+  // Déjà présentée comme un but : rien à ajouter
+  if (/objectif|cible|vis(?:é|ée|er)(?![\wÀ-ÿ])|atteindre|pour (?:passer|gagner)|passer en|gagner|passage|suppose|souhait|espér/i.test(text)) return text;
+  return text.replace(target, found => `${found} (${UNPROVEN})`);
+}
 
 function readSection(section) {
   const lines = String(section || '').split('\n');
@@ -36,7 +60,8 @@ function readSection(section) {
     classes,
     confirmed: confirmed.length === 1 ? confirmed[0] : null,
     buildingOnly: !classes.length && lines.some(l => /DPE de l’immeuble relevé/.test(l)),
-    surfaces: lines.some(l => /m² \((?:Carrez|Boutin|habitable)\)/.test(l))
+    surfaces: lines.some(l => /m² \((?:Carrez|Boutin|habitable)\)/.test(l)),
+    gap: (lines.join('\n').match(/saisie : ([\d,]+) m² ; document : ([\d,]+) m²/) || null)
   };
 }
 
@@ -78,8 +103,9 @@ function fixRow(line, state) {
   }).join('|');
 }
 
-function fixLine(line, state) {
+function fixLine(line, state, seen = new Set()) {
   if (line.includes('|')) return fixRow(line, state);
+  const heading = /^\s*#/.test(line);
   // Puce, titre, libellé en gras et avis (GO / PASS) restent en place
   const prefix = line.match(/^\s*(?:#{1,6}\s+|(?:[-*+•]|\d+[.)])\s+)?(?:[🟢🟡🔴🟠]\s*)?(?:(?:NO GO|GO(?: avec négociation)?|PASS)\s*[—–:-]\s*)?/u)[0];
   let changed = false;
@@ -89,23 +115,42 @@ function fixLine(line, state) {
     if (next === null) { sentences.push(sentence); continue; }
     changed = true;
     const text = next + (/€/.test(sentence) ? ' Le chiffrage énergétique associé est à revoir.' : '');
-    if (!sentences.includes(text)) sentences.push(text);
+    // Une même mise au point n'est écrite qu'une fois dans le rapport
+    if (seen.has(text) && !heading) continue;
+    seen.add(text);
+    sentences.push(text);
   }
-  return changed ? prefix + sentences.join(' ') : line;
+  if (!changed) return line;
+  return sentences.length ? prefix + sentences.join(' ') : null;
 }
 
 function reconcileWithDocuments(analysis, section) {
   const state = readSection(section);
   let changed = false;
   let financial = false;
+  const seen = new Set();
+  const finish = line => {
+    let next = line;
+    if (state.confirmed && !/^\s*#/.test(next)) {
+      next = next.includes('|')
+        ? next.split('|').map(cell => labelGoals(cell, state.confirmed)).join('|')
+        : next.split(/(?<=[.!?;])\s+/).map(sentence => labelGoals(sentence, state.confirmed)).join(' ');
+    }
+    if (state.gap) {
+      const [, typed, measured] = state.gap;
+      next = next.replace(RETAINED_SURFACE, (found, value) => (value === typed ? found : `surface saisie : ${typed} m² (document : ${measured} m²)`));
+    }
+    if (next !== line) changed = true;
+    return next;
+  };
   const lines = String(analysis).split('\n').map(line => {
     // Dans les parties financières, tableaux et lignes de montants sont laissés au contrôle financier
     if (/^##\s/.test(line)) financial = /tableau financier|bilan financier|prix d.?achat|sc[ée]nario/i.test(line);
     if (financial && (line.includes('|') || /:[^:]*\d\s*(?:€|%)/.test(line))) return line;
-    const next = fixLine(line, state);
+    const next = fixLine(line, state, seen);
     if (next !== line) changed = true;
-    return next;
-  });
+    return next === null ? null : finish(next);
+  }).filter(line => line !== null);
   return { analysis: lines.join('\n'), changed };
 }
 
