@@ -75,8 +75,20 @@ const PAGES = ['/admin/feedbacks', '/admin/users', '/admin/analytics', '/admin/f
   '/admin/maintenance', '/admin/maintenance/clean-old-projects', '/admin/maintenance/fix-toast', '/admin/maintenance/rebuild-projets'];
 const APIS = ['/api/admin/prix-caps', '/api/admin/dpe-coefficients', '/api/dvf-test'];
 
-test('un jeton d’administration dans l’adresse est refusé partout', async () => {
-  for (const path of [...PAGES, ...APIS]) {
+test('un favori avec le jeton ouvre la session puis le retire de l’adresse', async () => {
+  for (const path of PAGES) {
+    const res = await call(path + '?token=' + TOKEN);
+    assert.equal(res.status, 303, path);
+    assert.equal(res.headers.get('location'), path);
+    assert.match(res.headers.get('set-cookie'), /HttpOnly; Secure; SameSite=Strict/);
+  }
+  const wrong = await call('/admin/users?token=faux');
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.headers.get('set-cookie'), null);
+});
+
+test('un jeton dans l’adresse est refusé sur les routes API', async () => {
+  for (const path of APIS) {
     const res = await call(path + '?token=' + TOKEN);
     assert.ok([401, 403].includes(res.status), path + ' → ' + res.status);
     assert.equal((await res.text()).includes(TOKEN), false, path);

@@ -1,7 +1,7 @@
 'use strict';
 
-// Accès aux pages et routes d'administration. Le jeton n'est JAMAIS accepté dans l'adresse
-// (historique du navigateur, journaux). Trois moyens :
+// Accès aux pages et routes d'administration. Quatre moyens :
+//   - favori : « ?token=<ADMIN_TOKEN> » sur une page (choix du propriétaire), aussitôt retiré de l'adresse ;
 //   - navigateur : formulaire (POST) puis cookie de session signé, HttpOnly et SameSite=Strict ;
 //   - script : en-tête « Authorization: Bearer <ADMIN_TOKEN> » ;
 //   - requêtes POST existantes : champ « token » dans le corps.
@@ -43,11 +43,22 @@ function createAdminAuth(adminToken) {
     return hasSession(req);
   }
 
+  function openSession(res) {
+    const expiry = Date.now() + DURATION_S * 1000;
+    res.setHeader('Set-Cookie', `${COOKIE}=${expiry}.${sign(expiry)}; Max-Age=${DURATION_S}; Path=/; HttpOnly; Secure; SameSite=Strict`);
+  }
+
   // Seule une page d'administration locale peut servir de destination après connexion
   const safeNext = value => (/^\/admin\/[a-z/-]+$/.test(String(value)) && value !== '/admin/login' ? value : '/admin/feedbacks');
 
   return {
     requirePage(req, res, next) {
+      if (req.method === 'GET' && matches(req.query.token)) {
+        const url = new URL(req.originalUrl, 'http://local');
+        url.searchParams.delete('token');
+        openSession(res);
+        return res.redirect(303, url.pathname + url.search);
+      }
       if (isAdmin(req)) return next();
       res.status(401).send(loginPage(safeNext(req.path), false));
     },
@@ -58,8 +69,7 @@ function createAdminAuth(adminToken) {
     login(req, res) {
       const destination = safeNext(req.body && req.body.next);
       if (!matches(req.body && req.body.token)) return res.status(401).send(loginPage(destination, true));
-      const expiry = Date.now() + DURATION_S * 1000;
-      res.setHeader('Set-Cookie', `${COOKIE}=${expiry}.${sign(expiry)}; Max-Age=${DURATION_S}; Path=/; HttpOnly; Secure; SameSite=Strict`);
+      openSession(res);
       res.redirect(303, destination);
     }
   };
